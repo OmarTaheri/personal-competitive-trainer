@@ -38,7 +38,7 @@ export default function ConceptKeyboard({ keys, size = "lg", highlight, legend =
       <div className={`flex overflow-x-auto scroll-thin ${xs ? "" : "justify-center"}`}><div className={`flex flex-col items-start ${gap}`}>
         {KEYBOARD_ROWS.map((groups, r) => (
           <div key={r} className={`flex items-end ${xs ? "gap-2" : "gap-3"}`} style={{ marginLeft: `${r * (xs ? 0.6 : 1)}rem` }}>
-            {groups.map((g) => (
+            {groups.filter((g) => byGroup.has(g)).map((g) => (
               <div key={g} className="flex flex-col">
                 {lg && <span className="mb-0.5 pl-0.5 text-[9px] font-semibold uppercase tracking-wider text-dim">{g}</span>}
                 <div className={`flex ${gap}`}>

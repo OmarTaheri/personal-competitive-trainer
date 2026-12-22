@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { firstGap, scheduleNew, scheduleResolve, type Outcome } from "./scheduler";
+import { firstGap, modeFor, scheduleCard, scheduleNew, scheduleResolve, urgency, type Outcome } from "./scheduler";
 import { attemptValue, updateScore, isWeak, isStruggle } from "./mastery";
+import { patternIsRight } from "../concepts";
 import { buildPlan, nextWindow, type Cand } from "./planner";
 import { leetcodeRating, leetcodeHardness, expectedMinutes, atcoderRating, csesRating, personalMinutes, timeBand } from "./rating";
 
@@ -31,7 +32,21 @@ describe("scheduler first gap", () => {
 describe("scheduler re-solves", () => {
   const prev = { gapDays: 10, cleanStreak: 0, lastTimeSec: 900, reps: 0 };
   it("faster and alone → ×2.5", () => expect(scheduleResolve(prev, o({ totalSec: 600 })).gapDays).toBe(25));
-  it("slower → ×1.2", () => expect(scheduleResolve(prev, o({ totalSec: 1200 })).gapDays).toBe(12));
+  it("slower than last time but within expected → still ×2.5", () => expect(scheduleResolve(prev, o({ totalSec: 1200, timeRatio: 0.9 })).gapDays).toBe(25));
+  it("alone but slow → ×1.5", () => expect(scheduleResolve(prev, o({ totalSec: 1200, timeRatio: 1.3 })).gapDays).toBe(15));
+  it("a success in a weak topic never shrinks the gap", () => {
+    let s = { ...prev };
+    for (let i = 0; i < 8; i++) {
+      const n = scheduleResolve(s, o({ totalSec: s.lastTimeSec + 60, timeRatio: 1.4 }), { weak: true, rng: () => 0 });
+      expect(n.gapDays).toBeGreaterThan(s.gapDays);
+      s = { gapDays: n.gapDays, cleanStreak: n.cleanStreak, lastTimeSec: n.lastTimeSec!, reps: n.reps };
+    }
+  });
+  it("an early success (mixed practice) keeps the gap and the streak", () => {
+    const n = scheduleResolve({ ...prev, gapDays: 40 }, o({}), { early: true });
+    expect(n.gapDays).toBe(40);
+    expect(n.cleanStreak).toBe(0);
+  });
   it("with help → ×1.2", () => expect(scheduleResolve(prev, o({ result: "solved_help", helpUsed: "hint" })).gapDays).toBe(12));
   it("fail → 1 day", () => expect(scheduleResolve(prev, o({ result: "gave_up" })).gapDays).toBe(1));
   it("retires after two clean re-solves after 30+ day gaps", () => {
@@ -43,6 +58,30 @@ describe("scheduler re-solves", () => {
   });
   it("clean re-solve on a short gap does not count toward retirement", () => {
     expect(scheduleResolve(prev, o({ totalSec: 600 })).cleanStreak).toBe(0);
+  });
+});
+
+describe("recall cards", () => {
+  const prev = { gapDays: 10, cleanStreak: 0, lastTimeSec: 900, reps: 0 };
+  it("good ×2.5, partly ×1.2, forgot → full re-solve tomorrow", () => {
+    expect(scheduleCard(prev, "good")).toMatchObject({ gapDays: 25, mode: "card" });
+    expect(scheduleCard(prev, "partly")).toMatchObject({ gapDays: 12, mode: "card" });
+    expect(scheduleCard(prev, "forgot")).toMatchObject({ gapDays: 1, dueInDays: 1, mode: "solve" });
+  });
+  it("long gaps and failures need a full re-solve", () => {
+    expect(modeFor(5, false)).toBe("card");
+    expect(modeFor(5, true)).toBe("solve");
+    expect(scheduleCard({ ...prev, gapDays: 25 }, "good").mode).toBe("solve");
+  });
+  it("recent failures come before old backlog", () => expect(urgency(0, 1)).toBeGreaterThan(urgency(5, 10)));
+});
+
+describe("pattern guess", () => {
+  it("accepts the topic or a specific tag, not a broad one", () => {
+    expect(patternIsRight("sliding-window", ["sliding-window"], [])).toBe(true);
+    expect(patternIsRight("two-pointers", ["sliding-window"], ["Two Pointers"])).toBe(true);
+    expect(patternIsRight("hashing", ["sliding-window"], ["Array"])).toBe(false);
+    expect(patternIsRight("unsure", ["sliding-window"], [])).toBe(false);
   });
 });
 
@@ -101,6 +140,18 @@ describe("planner", () => {
     const nc = [{ ...c(1), difficulty: "Easy" }, { ...c(2), difficulty: "Easy" }, { ...c(3), difficulty: "Medium" }, { ...c(4), difficulty: "Easy" }];
     const p = buildPlan({ ...base, neetcode: nc, momentum: 2 });
     expect(p.items.filter((i) => i.trackId === "neetcode250")[0].problemId).toBe(3);
+  });
+  it("weak slot is still reached when the plan is rebuilt after every problem", () => {
+    // Two list problems already done: the very next slot is the 3rd.
+    const p = buildPlan({ ...base, weakConcepts: ["dp-1d"], slotOffset: 2 });
+    expect(p.items.filter((i) => i.trackId === "neetcode250")[0].problemId).toBe(4);
+  });
+  it("mixes in finished-topic problems, and keeps going when the list is done", () => {
+    const p = buildPlan({ ...base, mix: [c(900)], mixEvery: 2 });
+    expect(p.items.filter((i) => i.trackId === "neetcode250").map((i) => [i.problemId, i.kind])).toEqual([[1, "new"], [900, "mix"], [2, "new"]]);
+    const only = { ...base, shares: { neetcode: 100, codeforces: 0, cses: 0 }, codeforces: [], cses: [] };
+    expect(buildPlan({ ...only, neetcode: [], mix: [c(900), c(901)] }).items.map((i) => i.kind)).toEqual(["mix", "mix"]);
+    expect(buildPlan({ ...only, neetcode: [] }).items).toEqual([]);
   });
   it("caps re-solves and reports overflow", () => {
     const due = [1, 2, 3, 4].map((i) => ({ ...c(300 + i), trackId: "neetcode250" }));

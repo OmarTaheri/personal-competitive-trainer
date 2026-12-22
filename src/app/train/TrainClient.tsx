@@ -37,6 +37,8 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
   const [err, setErr] = useState<string | null>(null);
   const [help, setHelp] = useState<HelpContent[]>([]);
   const [panel, setPanel] = useState<"none" | "suggestions" | "help">("none");
+  /** Naming the pattern is asked before coding / solving; `then` is what you were about to do. */
+  const [ask, setAsk] = useState<null | { kind: "guess"; then: Record<string, unknown> | null } | { kind: "help" }>(null);
   const skew = useRef(initial.serverNow - Date.now());
 
   const a = v.attempt;
@@ -59,6 +61,22 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
     }
   }, []);
 
+  const openHelp = async (level: "hint" | "editorial") => {
+    if (!a) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await api<{ help: HelpContent; view: TrainView }>("/api/train", { action: "help", id: a.id, level });
+      setHelp((h) => [...h.filter((x) => x.kind !== level), r.help]);
+      setV(r.view);
+      setPanel("help");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useIdlePause(running && a ? a.id : null, v.settings.idlePauseMin, (at) => act({ action: "phase", id: a!.id, phase: "paused", at }));
 
   useEffect(() => {
@@ -69,11 +87,11 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
 
   useEffect(() => { if (new URLSearchParams(window.location.search).get("suggestions")) setPanel("suggestions"); }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPanel("none"); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setPanel("none"); setAsk(null); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  useEffect(() => { if (!a) { setHelp([]); setPanel((p) => (p === "help" ? "none" : p)); } }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setAsk(null); setHelp([]); setPanel((p) => (p === "help" ? "none" : p)); }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const quit = async () => {
     if (a && a.status === "active" && a.phase !== "paused") await act({ action: "phase", id: a.id, phase: "paused" });
@@ -107,14 +125,13 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
     return (
       <Screen top={top(() => router.push("/"))} drawers={drawers}>
         <h1 className="text-2xl font-semibold">Nothing left to suggest</h1>
-        <p className="mt-2 max-w-xl text-mute">Import Codeforces problems in Settings → Problem bank to unlock more.</p>
+        <p className="mt-2 max-w-xl text-mute">You&apos;ve been through everything available today. Do your recall cards, or come back tomorrow.</p>
       </Screen>
     );
   }
 
   const p = v.problem;
   const doneCount = v.suggestions.filter((s) => s.state === "done").length;
-  const focus = v.keys.filter((k) => k.focus);
   const goalPct = Math.round((100 * v.queue.doneMin) / Math.max(1, v.queue.goalMin));
   const info = (extra: React.ReactNode) => (
     <InfoBlock>
@@ -125,15 +142,6 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
       </Row>
       <Row label="All concepts">
         <ConceptKeyboard keys={v.keys} size="xs" legend={false} highlight={!a ? v.last?.concepts : undefined} />
-      </Row>
-      <Row label="Focus">
-        {focus.length ? focus.map((k) => (
-          <span key={k.id} className="mr-4 inline-flex items-center gap-2">
-            <span className="rounded px-1.5 py-0.5 font-mono text-xs font-semibold text-[#e6e2e2]" style={{ background: masteryColor(k.score, k.attempts), boxShadow: `0 0 0 1px ${C.accent}` }}>{k.key}</span>
-            <span>{k.name}</span>
-            <span className="num text-sm text-mute">{k.attempts ? `${Math.round((k.score ?? 0) * 100)} · ${k.attempts} tries` : "new"}</span>
-          </span>
-        )) : <span className="text-mute">No focus concepts today, the plan mixes everything.</span>}
       </Row>
       {extra}
       <Row label="Daily goal">
@@ -156,10 +164,16 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
             {v.last ? <span>{v.last.title} <span className="text-sm text-mute">· its concepts are outlined above</span></span> : <span className="text-mute">Nothing finished yet today.</span>}
           </Row>,
         )}
+        {v.cardsLeft > 0 && (
+          <a href="/cards" className="mt-5 self-start rounded-md border border-accent/40 bg-accent-soft px-4 py-2 text-sm text-accent hover:border-accent">
+            {v.cardsLeft} recall card{v.cardsLeft > 1 ? "s" : ""} due. Do them first →
+          </a>
+        )}
         <ProblemLine p={p} label="Next problem" />
         <Pad>
           <PadRow>
             <PadKey hint="↗" label="Open problem" grow onClick={() => window.open(p.url, "_blank", "noreferrer")} />
+            <PadKey hint="→" label="Not today, skip" grow disabled={busy} onClick={() => act({ action: "skip", problemId: p.id })} />
             <PadKey hint="☰" label="Today's suggestions" grow onClick={() => setPanel("suggestions")} />
           </PadRow>
           <PadRow>
@@ -185,14 +199,31 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
   const total = think + stuck + code;
   const overExpected = total / 60 > p.expectedMin;
   const pm = PHASE_META[phase];
-  const go = (ph: Phase) => () => { if (!busy && phase !== ph) act({ action: "phase", id: a.id, phase: ph }); };
+  const withGuess = (body: Record<string, unknown>) => { if (a.patternGuess) act(body); else setAsk({ kind: "guess", then: body }); };
+  const go = (ph: Phase) => () => {
+    if (busy || phase === ph) return;
+    const body = { action: "phase", id: a.id, phase: ph };
+    if (ph === "code") withGuess(body); else act(body);
+  };
   const pauseResume = () => { if (busy) return; if (phase === "paused") act({ action: "resume", id: a.id }); else act({ action: "phase", id: a.id, phase: "paused" }); };
-  const finish = (result: "solved" | "solved_help" | "gave_up") => () => { if (!busy) act({ action: "finish", id: a.id, result }); };
-  const solved = finish(a.helpUsed === "none" ? "solved" : "solved_help");
+  const gaveUp = () => { if (!busy) act({ action: "finish", id: a.id, result: "gave_up" }); };
+  const solved = () => { if (!busy) withGuess({ action: "finish", id: a.id, result: a.helpUsed === "none" ? "solved" : "solved_help" }); };
+  const withHelp = () => { if (busy) return; if (a.helpUsed === "editorial") withGuess({ action: "finish", id: a.id, result: "solved_help" }); else setAsk({ kind: "help" }); };
+  const chooseGuess = async (guess: string) => {
+    const then = ask?.kind === "guess" ? ask.then : null;
+    setAsk(null);
+    if ((await act({ action: "guess", id: a.id, guess })) && then) await act(then);
+  };
+  const guessLocked = !!a.patternGuess && (phase === "code" || code > 0);
+  const guessName = a.patternGuess === "unsure" ? "Not sure" : v.keys.find((k) => k.id === a.patternGuess)?.name ?? a.patternGuess;
+  const helpKey = (level: "hint" | "editorial", hint: string, label: string) => {
+    const wait = Math.ceil((level === "hint" ? v.settings.hintDelayMin : v.settings.editorialDelayMin) - stuck / 60);
+    return <PadKey hint={hint} label={wait > 0 ? `${label}: ${wait}m more stuck` : label} color={C.amber} grow disabled={busy || wait > 0} onClick={() => openHelp(level)} />;
+  };
 
   return (
     <Screen top={top(quit)} drawers={drawers}
-      keys={{ t: go("think"), s: go("stuck"), c: go("code"), " ": pauseResume, "shift+Enter": solved, "shift+H": finish("solved_help"), "shift+G": finish("gave_up") }}>
+      keys={{ t: go("think"), s: go("stuck"), c: go("code"), " ": pauseResume, "shift+Enter": solved, "shift+H": withHelp, "shift+G": gaveUp }}>
       {info(
         <Row label="Phases">
           <span className="num text-sm">
@@ -212,6 +243,23 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
           <span className={`num text-2xl font-semibold ${overExpected ? "text-red" : "text-ink"}`}>{fmtDuration(total)}</span>
         </span>
       } />
+      {ask?.kind === "guess" ? (
+        <Chooser title="Which pattern do you think this is?" note="Pick before you code. You'll see if you were right at the end." onClose={() => setAsk(null)}>
+          {v.keys.map((k) => <button key={k.id} className="btn !py-1.5 !text-sm" disabled={busy} onClick={() => chooseGuess(k.id)}>{k.name}</button>)}
+          <button className="btn !py-1.5 !text-sm text-mute" disabled={busy} onClick={() => chooseGuess("unsure")}>Not sure</button>
+        </Chooser>
+      ) : ask?.kind === "help" ? (
+        <Chooser title="What help did you use?" note="Reading the solution means you get another try later today." onClose={() => setAsk(null)}>
+          <button className="btn" onClick={() => { setAsk(null); withGuess({ action: "finish", id: a.id, result: "solved_help", help: "hint" }); }}>Only a hint</button>
+          <button className="btn" onClick={() => { setAsk(null); withGuess({ action: "finish", id: a.id, result: "solved_help", help: "editorial" }); }}>I read or watched the solution</button>
+        </Chooser>
+      ) : (
+        <div className="mt-4 text-sm text-mute">
+          Your pattern guess:{" "}
+          {guessLocked ? <b className="text-ink">{guessName}</b>
+            : <button className="font-semibold text-accent hover:underline" onClick={() => setAsk({ kind: "guess", then: null })}>{a.patternGuess ? `${guessName} (change)` : "choose one before coding"}</button>}
+        </div>
+      )}
       <Pad>
         <PadRow>
           <PadKey hint="T" label="Thinking" color={PHASE_META.think.color} active={phase === "think"} grow disabled={busy} onClick={go("think")} />
@@ -220,15 +268,19 @@ export default function TrainClient({ initial }: { initial: TrainView }) {
         </PadRow>
         <PadRow>
           <PadKey hint="⇧ enter" label="Solved" color={C.green} filled grow disabled={busy} onClick={solved} />
-          <PadKey hint="⇧ H" label="Solved with help" color={C.amber} filled grow disabled={busy} onClick={finish("solved_help")} />
-          <PadKey hint="⇧ G" label="Gave up" color={C.red} filled grow disabled={busy} onClick={finish("gave_up")} />
+          <PadKey hint="⇧ H" label="Solved with help" color={C.amber} filled grow disabled={busy} onClick={withHelp} />
+          <PadKey hint="⇧ G" label="Gave up" color={C.red} filled grow disabled={busy} onClick={gaveUp} />
+        </PadRow>
+        <PadRow>
+          {helpKey("hint", "?", "Hint")}
+          {helpKey("editorial", "▶", "Solution")}
         </PadRow>
         <PadRow>
           <PadKey hint="space" label={phase === "paused" ? "Resume" : "Pause"} color={phase === "paused" ? C.accent : "#8b4a47"} filled grow={4} big disabled={busy} onClick={pauseResume} />
         </PadRow>
       </Pad>
       <div className="mt-3 flex justify-center gap-6 text-xs text-dim">
-        <span>Auto-pauses after {v.settings.idlePauseMin} min idle.</span>
+        <span>Auto-pauses after {v.settings.idlePauseMin} min idle, or when left running far past the expected time.</span>
         <button className="hover:text-red" onClick={() => { if (confirmInline()) act({ action: "discard", id: a.id }); }}>Opened by mistake? Discard</button>
       </div>
       {err && <ErrorBox msg={err} />}
@@ -321,9 +373,21 @@ function ProblemLine({ p, label }: { p: NonNullable<TrainView["problem"]>; label
         <span style={{ color: diffColor(p.difficulty, p.rating) }}>{p.difficulty ?? (p.rating ? `${p.rating}` : "?")}</span>
         <span className="text-dim">·</span>
         <span>~{p.expectedMin} min</span>
-        {p.tags === null ? <><span className="text-dim">·</span><span className="text-dim">tags hidden (contest mode)</span></>
+        {p.tags === null ? <><span className="text-dim">·</span><span className="text-dim">topic hidden until you finish</span></>
           : p.tags.length > 0 && <><span className="text-dim">·</span><span className="text-dim">{p.tags.slice(0, 6).join(", ")}</span></>}
       </div>
+    </div>
+  );
+}
+
+function Chooser({ title, note, onClose, children }: { title: string; note: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="mt-4 rounded-lg border border-accent/50 bg-panel p-4">
+      <div className="flex items-start justify-between gap-4">
+        <div><div className="font-semibold">{title}</div><div className="text-sm text-mute">{note}</div></div>
+        <button className="btn btn-ghost !px-2 !py-0.5 text-mute" onClick={onClose} aria-label="Close">✕</button>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">{children}</div>
     </div>
   );
 }
@@ -439,6 +503,9 @@ function FeedbackForm({ v, busy, act, err, top, drawers, onQuitHome }: {
   const [keyIdea, setKeyIdea] = useState("");
   const [slowed, setSlowed] = useState<string[]>([]);
   const [notes, setNotes] = useState("");
+  const [complexity, setComplexity] = useState("");
+  const [code, setCode] = useState("");
+  const [compared, setCompared] = useState(false);
   const [images, setImages] = useState<string[]>(v.images);
   const [uploading, setUploading] = useState(0);
   const [upErr, setUpErr] = useState<string | null>(null);
@@ -473,11 +540,17 @@ function FeedbackForm({ v, busy, act, err, top, drawers, onQuitHome }: {
 
   const r = v.reveal;
   const canSave = felt != null && keyIdea.trim().length > 0 && uploading === 0;
-  const save = () => act({ action: "feedback", id: a.id, felt, keyIdea, slowedBy: slowed, notes: notes || undefined });
+  // Re-solves: write the idea from memory first, then compare, then save.
+  const mustCompare = !!r && !compared;
+  const save = async () => {
+    if (mustCompare) { setCompared(true); return undefined; }
+    return act({ action: "feedback", id: a.id, felt, keyIdea, slowedBy: slowed, notes: notes || undefined, complexity: complexity || undefined, code: code || undefined });
+  };
   const quit = async () => {
     if (!canSave) { toast("Pick how hard it felt and write the key idea first"); return; }
     const nv = await save();
     if (nv) onQuitHome();
+    else if (mustCompare) toast("Compare with last time, then quit again to save");
   };
 
   return (
@@ -488,6 +561,11 @@ function FeedbackForm({ v, busy, act, err, top, drawers, onQuitHome }: {
           <div className="flex flex-wrap items-center justify-center gap-2">
             <span className="chip font-bold" style={{ color: RESULT_COLOR[a.result!], borderColor: RESULT_COLOR[a.result!] }}>{RESULT_LABEL[a.result!]}</span>
             <span className="chip num">{fmtDuration(total)}</span>
+            {v.pattern?.guess && (
+              <span className="chip" style={{ color: v.pattern.right ? C.green : C.amber }}>
+                {v.pattern.right ? "Pattern right" : v.pattern.guess === "unsure" ? "No pattern guess" : `You guessed ${v.keys.find((k) => k.id === v.pattern!.guess)?.name ?? v.pattern.guess}`} · {v.pattern.actual}
+              </span>
+            )}
             <span className="chip num text-mute">think {fmtDuration(a.thinkSec)} · stuck {fmtDuration(a.stuckSec)} · code {fmtDuration(a.codeSec)}</span>
           </div>
           <h1 className="mt-2 truncate font-semibold" style={{ fontSize: "clamp(1.8rem, 3.6vw, 3rem)" }}>{p.title}</h1>
@@ -510,6 +588,7 @@ function FeedbackForm({ v, busy, act, err, top, drawers, onQuitHome }: {
               <label className="text-lg font-semibold">Key idea in one line <span className="text-accent">*</span></label>
               <input className="input mt-2 !py-3 !text-lg" placeholder="e.g. binary search on the answer k, check hours(k) ≤ h" value={keyIdea} onChange={(e) => setKeyIdea(e.target.value)} autoFocus
                 onKeyDown={(e) => { if (e.key === "Enter" && canSave && !busy) save(); }} />
+              <input className="input mt-2" placeholder="Complexity, e.g. O(n log n) time, O(1) space (optional)" value={complexity} maxLength={200} onChange={(e) => setComplexity(e.target.value)} />
             </section>
             <section>
               <div className="text-lg font-semibold">What slowed you down? <span className="text-sm font-normal text-mute">optional</span></div>
@@ -523,17 +602,28 @@ function FeedbackForm({ v, busy, act, err, top, drawers, onQuitHome }: {
 
           {/* right: notes, drawings, and last time (re-solves only, now that you've finished) */}
           <div className="card flex min-h-0 flex-col gap-3 overflow-y-auto p-6 scroll-thin">
-            {r && (
+            {mustCompare && (
+              <div className="rounded-md border border-accent/40 bg-accent-soft p-4">
+                <div className="font-semibold">You&apos;ve solved this before</div>
+                <p className="mt-1 text-sm text-mute">Write the key idea from memory first. Then compare it with what you wrote last time.</p>
+                <button className="btn mt-3 !text-sm" disabled={!keyIdea.trim()} onClick={() => setCompared(true)}>Show last time</button>
+              </div>
+            )}
+            {r && compared && (
               <div className="rounded-md border border-green/40 bg-green-soft p-4">
                 <div className="eyebrow !text-green">Compare with last time · {new Date(r.date).toLocaleDateString()}</div>
                 <div className="mt-2 grid gap-1 md:grid-cols-[auto_1fr] md:gap-x-4">
                   <span className="text-mute">Result</span><span style={{ color: RESULT_COLOR[r.result ?? ""] }}>{RESULT_LABEL[r.result ?? ""] ?? "—"} in {fmtDuration(r.totalSec)} {total < r.totalSec ? <b className="text-green">· faster now</b> : <span className="text-amber">· slower now</span>}</span>
                   <span className="text-mute">Key idea</span><span className="font-semibold">{r.keyIdea ?? "—"}</span>
+                  {r.complexity && (<><span className="text-mute">Complexity</span><span>{r.complexity}</span></>)}
                   {r.notes && (<><span className="text-mute">Notes</span><span className="whitespace-pre-wrap">{r.notes}</span></>)}
                 </div>
+                {r.code && <details className="mt-2"><summary className="cursor-pointer text-sm text-mute">Your code</summary><pre className="mt-2 max-h-72 overflow-auto rounded-md bg-bg p-3 font-mono text-xs scroll-thin">{r.code}</pre></details>}
                 {!!r.images.length && <div className="mt-2 flex flex-wrap gap-2">{r.images.map((u) => <a key={u} href={u} target="_blank" rel="noreferrer"><img src={u} alt="" className="h-20 rounded-lg border border-line object-cover" /></a>)}</div>}
               </div>
             )}
+            <label htmlFor="code" className="text-lg font-semibold">Your solution code</label>
+            <textarea id="code" className="input min-h-28 flex-1 font-mono !text-xs" spellCheck={false} placeholder="Paste your accepted code. It shows up on your recall cards." value={code} onChange={(e) => setCode(e.target.value)} />
             <div className="text-lg font-semibold">Notes &amp; drawings</div>
             <textarea className="input min-h-20 flex-1 !text-base" placeholder="Anything worth remembering…" value={notes} onChange={(e) => setNotes(e.target.value)} />
             <div
@@ -551,7 +641,7 @@ function FeedbackForm({ v, busy, act, err, top, drawers, onQuitHome }: {
         </div>
 
         <div className="mt-[2vh] flex items-center justify-center gap-4">
-          <button className="btn btn-primary !px-14 !py-[1.6vh] !text-lg" disabled={!canSave || busy} onClick={save}>Save &amp; next problem →</button>
+          <button className="btn btn-primary !px-14 !py-[1.6vh] !text-lg" disabled={!canSave || busy} onClick={save}>{mustCompare ? "Compare with last time" : "Save & next problem →"}</button>
           {!canSave && <span className="text-sm text-dim">Pick how hard it felt and write the key idea.</span>}
         </div>
         {err && <ErrorBox msg={err} />}

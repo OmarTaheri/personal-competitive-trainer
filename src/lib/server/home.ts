@@ -1,10 +1,10 @@
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { CONCEPTS, CONCEPT_BY_ID } from "@/lib/concepts";
+import { CONCEPTS, CONCEPT_BY_ID, NEETCODE_CONCEPTS } from "@/lib/concepts";
 import { level as masteryLevel } from "@/lib/engine/mastery";
 import type { GroupMastery } from "@/lib/character";
 import { getAccount, getSettings, today } from "./settings";
-import { activeBoosts, cfWindow, focusConcepts, getPlan, masteryMap, minutesSeries, trackProgress, weakConcepts } from "./training";
+import { activeBoosts, cfWindow, focusConcepts, getPlan, masteryMap, minutesSeries, patternStats, trackProgress, weakConcepts } from "./training";
 import { upcomingContests } from "./sync";
 import { getStatus } from "./status";
 
@@ -33,7 +33,8 @@ export function conceptKeys(): ConceptKey[] {
   const mm = masteryMap();
   const d = today(getSettings());
   const focus = new Set([...focusConcepts(d), ...activeBoosts(d)]);
-  return CONCEPTS.map((c) => {
+  const only = getSettings().neetcodeOnly;
+  return CONCEPTS.filter((c) => !only || NEETCODE_CONCEPTS.includes(c.id)).map((c) => {
     const m = mm.get(c.id);
     const status = m?.weak ? "weak" : masteryLevel(m?.score, m?.attempts);
     return { id: c.id, key: c.key, name: c.name, group: c.group, score: m?.score ?? null, attempts: m?.attempts ?? 0, status, focus: focus.has(c.id) };
@@ -67,12 +68,14 @@ export function homeData() {
     learning,
     groups: groupMastery(),
     keys: conceptKeys(),
+    neetcodeOnly: s.neetcodeOnly,
+    patterns: patternStats(),
     solvedAlonePct: solvedAlonePct(),
     neetcode: trackProgress("neetcode250"),
     cses: trackProgress("cses"),
     cfWindow: cfWindow(),
     cfRating: getAccount("codeforces")?.rating ?? null,
-    contests: upcomingContests(30, Date.now()),
+    contests: s.neetcodeOnly ? [] : upcomingContests(30, Date.now()),
   };
 }
 

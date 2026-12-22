@@ -19,6 +19,7 @@ export default function SettingsPage() {
         shareNeetcode: s.shareNeetcode, shareCodeforces: s.shareCodeforces, shareCses: s.shareCses,
         hintDelayMin: s.hintDelayMin, editorialDelayMin: s.editorialDelayMin, idlePauseMin: s.idlePauseMin, resolveCap: s.resolveCap,
         showCfTags: s.showCfTags, contestDayFactor: s.contestDayFactor, weakEvery: s.weakEvery, digestHour: s.digestHour,
+        neetcodeOnly: s.neetcodeOnly, leetcodePremium: s.leetcodePremium, mixEvery: s.mixEvery, cardCap: s.cardCap, upsolveEnabled: s.upsolveEnabled,
         telegramChatId: s.telegramChatId ?? "", clistUsername: s.clistUsername ?? "",
         atcoderTable: s.atcoderTable ?? "", codechefTable: s.codechefTable ?? "",
       }}

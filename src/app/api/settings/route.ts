@@ -31,6 +31,11 @@ const Body = z.object({
   atcoderTable: z.string().refine(isTable, "Table must be [[x, cf], ...]").optional(),
   codechefTable: z.string().refine(isTable, "Table must be [[x, cf], ...]").optional(),
   accounts: z.record(z.string(), z.string()).optional(),
+  neetcodeOnly: z.boolean().optional(),
+  leetcodePremium: z.boolean().optional(),
+  upsolveEnabled: z.boolean().optional(),
+  mixEvery: z.number().int().min(0).max(20).optional(),
+  cardCap: z.number().int().min(0).max(100).optional(),
   rebuild: z.boolean().optional(),
 });
 
@@ -47,6 +52,6 @@ export async function POST(req: Request) {
   if (accounts) for (const [platform, handle] of Object.entries(accounts)) { setAccount(platform, handle); if (handle.trim()) changedHandles.push(platform); }
   if (rebuild) rebuildPlan();
   // Kick off a solves sync for handles that were just set (non-blocking).
-  for (const p of changedHandles) void syncSolves(p);
+  for (const p of changedHandles) void syncSolves(p).then(() => rebuildPlan()).catch((e) => console.error("[sync]", e));
   return NextResponse.json({ ok: true });
 }

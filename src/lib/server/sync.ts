@@ -9,7 +9,8 @@ import { clistConfigured, fetchClistContests } from "@/lib/adapters/clist";
 import { normUrl } from "@/lib/adapters/http";
 import type { ContestUpsert, PlatformAdapter } from "@/lib/adapters/types";
 import { addDays } from "@/lib/time";
-import { getAccount, today } from "./settings";
+import { enrollOldSolves } from "./cards";
+import { getAccount, getSettings, today } from "./settings";
 import { ensureSeeded } from "./seed";
 
 export const ADAPTERS: Record<string, PlatformAdapter> = { codeforces, leetcode, atcoder, codechef };
@@ -64,6 +65,7 @@ export async function syncSolves(platform: string) {
     const db = getDb();
     db.update(schema.accounts).set({ lastSyncedAt: Date.now(), lastStatus: r.note ?? "ok", rating: r.rating ?? acc.rating }).where(eq(schema.accounts.platform, platform)).run();
     if (platform === "codeforces" && r.rating) seedCfWindow(r.rating);
+    enrollOldSolves(); // old solves come back as recall cards
     return `${r.solved} solved found, ${r.newlyMarked} newly marked${r.note ? ". " + r.note : ""}`;
   });
 }
@@ -131,8 +133,10 @@ export async function syncContests() {
   });
 }
 
-/** After a joined contest ends, unsolved problems go to the Upsolve list for the next few days. */
+/** After a joined contest ends, the first problem you missed goes to the Upsolve list for the next few days. */
 export async function syncUpsolves() {
+  const s = getSettings();
+  if (!s.upsolveEnabled || s.neetcodeOnly) return;
   const db = getDb();
   const now = Date.now();
   const ended = db
@@ -156,6 +160,7 @@ export async function syncUpsolves() {
         if (p.solved) continue;
         db.insert(schema.upsolves).values({ problemId: p.problemId, contestId: c.id, addedAt: now, until }).onConflictDoNothing().run();
         added++;
+        break; // only the first one you missed
       }
       db.update(schema.contests).set({ upsolveDone: true }).where(eq(schema.contests.id, c.id)).run();
       return `${c.name}: ${added} upsolve problems`;
@@ -165,14 +170,15 @@ export async function syncUpsolves() {
 
 export async function syncAll(kind: "all" | "solves" | "problems" | "contests" = "all") {
   ensureSeeded();
+  const only = getSettings().neetcodeOnly;
   const results: Record<string, { ok: boolean; message: string }> = {};
   if (kind === "all" || kind === "problems") {
-    for (const p of ["leetcode", "codeforces", "atcoder"]) results[`problems:${p}`] = await syncProblems(p);
+    for (const p of only ? ["leetcode"] : ["leetcode", "codeforces", "atcoder"]) results[`problems:${p}`] = await syncProblems(p);
   }
   if (kind === "all" || kind === "solves") {
-    for (const p of PLATFORMS) if (getAccount(p)) results[`solves:${p}`] = await syncSolves(p);
+    for (const p of only ? (["leetcode"] as const) : PLATFORMS) if (getAccount(p)) results[`solves:${p}`] = await syncSolves(p);
   }
-  if (kind === "all" || kind === "contests") {
+  if ((kind === "all" && !only) || kind === "contests") {
     results.contests = await syncContests();
   }
   return results;

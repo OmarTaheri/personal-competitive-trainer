@@ -39,19 +39,21 @@ export default function Home() {
         </div>
         <div className="flex items-center gap-3">
           {sunday && <Link href="/review" className="text-sm text-green hover:underline">Weekly review ready →</Link>}
+          {st.cardsLeft > 0 && <Link href="/cards" className="btn !border-accent/60 text-accent">{st.cardsLeft} recall card{st.cardsLeft > 1 ? "s" : ""}</Link>}
           <Link href="/train?suggestions=1" className="btn">Today&apos;s suggestions</Link>
           <Link href="/train" className="btn btn-primary !px-5">{st.active ? "Continue training →" : "Start training →"}</Link>
         </div>
       </div>
 
       {/* The metrics line */}
-      <div className="card grid grid-cols-2 divide-line sm:grid-cols-3 lg:grid-cols-6 lg:divide-x">
+      <div className={`card grid grid-cols-2 divide-line sm:grid-cols-3 ${d.neetcodeOnly ? "lg:grid-cols-5" : "lg:grid-cols-7"} lg:divide-x`}>
         <Metric label="Today" value={fmtMinutes(st.minutesToday)} sub={`of ${fmtMinutes(st.goalMin)}`} bar={st.minutesToday / Math.max(1, st.goalMin)} />
         <Metric label="Streak" value={`${st.streak}`} sub="days" />
         <Metric label="Solved alone" value={d.solvedAlonePct == null ? "–" : `${d.solvedAlonePct}%`} sub="of attempts" />
-        <Metric label="CF window" value={`${d.cfWindow}`} sub={d.cfRating ? `rating ${d.cfRating}` : `to ${d.cfWindow + 200}`} />
+        <Metric label="Pattern right" value={d.patterns.total ? `${Math.round((100 * d.patterns.right) / d.patterns.total)}%` : "–"} sub={`of ${d.patterns.total} guesses`} />
+        {!d.neetcodeOnly && <Metric label="CF window" value={`${d.cfWindow}`} sub={d.cfRating ? `rating ${d.cfRating}` : `to ${d.cfWindow + 200}`} />}
         <Metric label="NeetCode 250" value={`${d.neetcode.solved}`} sub={`/ ${d.neetcode.total}`} bar={d.neetcode.solved / Math.max(1, d.neetcode.total)} />
-        <Metric label="CSES" value={`${d.cses.solved}`} sub={`/ ${d.cses.total}`} bar={d.cses.solved / Math.max(1, d.cses.total)} />
+        {!d.neetcodeOnly && <Metric label="CSES" value={`${d.cses.solved}`} sub={`/ ${d.cses.total}`} bar={d.cses.solved / Math.max(1, d.cses.total)} />}
       </div>
 
       {/* The keyboard */}
@@ -66,7 +68,7 @@ export default function Home() {
       </section>
 
       {/* Small cards */}
-      <div className="grid gap-4 lg:grid-cols-[0.8fr_1fr_1.35fr]">
+      <div className={`grid gap-4 ${d.neetcodeOnly ? "lg:grid-cols-2" : "lg:grid-cols-[0.8fr_1fr_1.35fr]"}`}>
         <div className="card flex gap-4 p-4">
           <div className="h-[200px] w-[120px] shrink-0">
             <Character level={st.level.level} cfRating={d.cfRating} groups={d.groups} className="h-full" info={false} />
@@ -109,7 +111,7 @@ export default function Home() {
           )}
         </div>
 
-        <ContestStrip contests={d.contests} tz={d.timezone} />
+        {!d.neetcodeOnly && <ContestStrip contests={d.contests} tz={d.timezone} />}
       </div>
 
       <div className="h-[260px]">

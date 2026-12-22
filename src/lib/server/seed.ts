@@ -8,6 +8,9 @@ import { ensureRatingsCurrent } from "./ratings";
 import { upsertProblem, setConcepts } from "./problems";
 import { getSettings } from "./settings";
 
+/** NeetCode problems that need LeetCode Premium. Refreshed from LeetCode on every problem sync. */
+const PREMIUM = new Set(["encode-and-decode-strings", "walls-and-gates", "graph-valid-tree", "number-of-connected-components-in-an-undirected-graph", "alien-dictionary", "meeting-rooms", "meeting-rooms-ii"]);
+
 const SEED_DIR = path.join(process.cwd(), "data", "seed");
 
 export function parseCsv(text: string): Record<string, string>[] {
@@ -51,6 +54,7 @@ export function importNeetcodeTrack(rows: NeetcodeRow[]) {
         url: r.leetcode_url || `https://leetcode.com/problems/${r.slug}/`,
         rawDifficulty: r.difficulty,
         section: r.topic,
+        ...(PREMIUM.has(r.slug) ? { paidOnly: true } : {}),
         videoUrl: r.video || null,
         editorialUrl: `https://leetcode.com/problems/${r.slug}/editorial/`,
       });

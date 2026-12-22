@@ -3,9 +3,11 @@ import { getDb, schema } from "@/db";
 import type { Attempt, PlanItem, Problem } from "@/db/schema";
 import { expectedMinutes, personalMinutes, timeBand } from "@/lib/engine/rating";
 import { buildPlan, nextWindow, type Cand } from "@/lib/engine/planner";
-import { failed, scheduleNew, scheduleResolve, type Outcome } from "@/lib/engine/scheduler";
+import { failed, modeFor, scheduleNew, scheduleResolve, urgency, type Outcome } from "@/lib/engine/scheduler";
 import { isStruggle, updateScore } from "@/lib/engine/mastery";
-import { addDays, dateInTz, startOfDayMs } from "@/lib/time";
+import { addDays, dateInTz, diffDays, startOfDayMs } from "@/lib/time";
+import { NEETCODE_CONCEPTS, patternIsRight } from "@/lib/concepts";
+import { inFocus, noteFor, type Note } from "./cards";
 import { conceptsOf, getProblem, getProblems, markProblemSolved } from "./problems";
 import { getSettings, today } from "./settings";
 import { ensureSeeded } from "./seed";
@@ -45,10 +47,25 @@ export const expectedFor = (p: Pick<Problem, "platform" | "rawDifficulty" | "nor
 
 // ---------------------------------------------------------------- time
 
+/**
+ * We can't see what happens on the problem tab, so one stretch without touching the timer
+ * counts for at most 90 minutes, or 3x the expected time if that's longer.
+ */
+export function maxStretchSec(a: Pick<Attempt, "expectedMin">): number {
+  return Math.max(90, 3 * (a.expectedMin ?? 30)) * 60;
+}
+
+/** Pauses an attempt that was left running past the limit. */
+export function pauseForgotten(now = Date.now()) {
+  const a = activeAttempt();
+  if (!a || a.status !== "active" || a.phase === "paused" || !a.phaseStartedAt) return;
+  if ((now - a.phaseStartedAt) / 1000 > maxStretchSec(a)) setPhase(a.id, "paused", a.phaseStartedAt + maxStretchSec(a) * 1000);
+}
+
 export function attemptSeconds(a: Attempt, now = Date.now()): { think: number; stuck: number; code: number; total: number } {
   let { thinkSec: think, stuckSec: stuck, codeSec: code } = a;
   if (a.status === "active" && a.phase !== "paused" && a.phaseStartedAt) {
-    const run = Math.max(0, Math.floor((now - a.phaseStartedAt) / 1000));
+    const run = Math.min(maxStretchSec(a), Math.max(0, Math.floor((now - a.phaseStartedAt) / 1000)));
     if (a.phase === "think") think += run;
     else if (a.phase === "stuck") stuck += run;
     else if (a.phase === "code") code += run;
@@ -61,7 +78,8 @@ export function minutesOn(date: string): number {
   const s = getSettings();
   const from = startOfDayMs(date, s.timezone), to = startOfDayMs(addDays(date, 1), s.timezone);
   const rows = db().select().from(schema.attempts).where(and(gte(schema.attempts.startedAt, from), lte(schema.attempts.startedAt, to - 1))).all();
-  return rows.reduce((m, a) => m + attemptSeconds(a).total / 60, 0);
+  const recall = db().select({ n: sql<number>`coalesce(sum(${schema.recalls.sec}), 0)` }).from(schema.recalls).where(and(gte(schema.recalls.at, from), lte(schema.recalls.at, to - 1))).get()!.n;
+  return rows.reduce((m, a) => m + attemptSeconds(a).total / 60, recall / 60);
 }
 
 /** Minutes per day for the last `days` days (oldest first). */
@@ -79,6 +97,10 @@ export function minutesSeries(days: number): { date: string; minutes: number; so
     if (!e) continue;
     e.minutes += attemptSeconds(a).total / 60;
     if (a.result === "solved" || a.result === "solved_help") e.solved++;
+  }
+  for (const r of db().select().from(schema.recalls).where(gte(schema.recalls.at, from)).all()) {
+    const e = map.get(dateInTz(r.at, s.timezone));
+    if (e) e.minutes += r.sec / 60;
   }
   return [...map.entries()].map(([date, v]) => ({ date, minutes: Math.round(v.minutes), solved: v.solved }));
 }
@@ -150,7 +172,7 @@ function trackCandidates(trackId: string, exclude: number[], limit: number): Pro
     .select({ p: schema.problems })
     .from(schema.trackItems)
     .innerJoin(schema.problems, eq(schema.problems.id, schema.trackItems.problemId))
-    .where(and(eq(schema.trackItems.trackId, trackId), eq(schema.problems.solved, false), exclude.length ? notInArray(schema.problems.id, exclude) : undefined))
+    .where(and(eq(schema.trackItems.trackId, trackId), eq(schema.problems.solved, false), getSettings().leetcodePremium ? undefined : eq(schema.problems.paidOnly, false), exclude.length ? notInArray(schema.problems.id, exclude) : undefined))
     .orderBy(asc(schema.trackItems.position))
     .limit(limit)
     .all();
@@ -205,8 +227,40 @@ function cfCandidates(exclude: number[], shift = 0): Problem[] {
     .all();
 }
 
+/** NeetCode problems already behind you (not counting re-solves). Keeps the weak / mix slots turning across rebuilds. */
+function neetcodeSlotsDone(): number {
+  return db().select({ n: sql<number>`count(*)` }).from(schema.attempts)
+    .where(and(eq(schema.attempts.status, "done"), eq(schema.attempts.trackId, "neetcode250"), sql`(${schema.attempts.isResolve} = 0 or ${schema.attempts.source} = 'mix')`)).get()!.n;
+}
+
+/** Problems from finished NeetCode topics that you haven't touched for two weeks, longest ago first. */
+const MIX_REST_DAYS = 14;
+function mixCandidates(exclude: number[]): Problem[] {
+  const premium = getSettings().leetcodePremium;
+  const items = db().select({ p: schema.problems }).from(schema.trackItems)
+    .innerJoin(schema.problems, eq(schema.problems.id, schema.trackItems.problemId))
+    .where(eq(schema.trackItems.trackId, "neetcode250")).all().map((r) => r.p).filter((p) => premium || !p.paidOnly);
+  const open = new Set(items.filter((p) => !p.solved).map((p) => p.section));
+  const last = new Map(db().select({ id: schema.attempts.problemId, at: sql<number>`max(${schema.attempts.startedAt})` }).from(schema.attempts).groupBy(schema.attempts.problemId).all().map((r) => [r.id, r.at]));
+  const skip = new Set(exclude);
+  const cutoff = Date.now() - MIX_REST_DAYS * 86400e3;
+  const seen = (p: Problem) => last.get(p.id) ?? 0;
+  return items
+    .filter((p) => !open.has(p.section) && !skip.has(p.id) && seen(p) < cutoff)
+    .map((p) => ({ p, r: Math.random() })).sort((a, b) => seen(a.p) - seen(b.p) || a.r - b.r).map((x) => x.p);
+}
+
+/** Opt-in: the first problem you missed in a recent contest. */
+function upsolveCandidates(date: string, exclude: number[]): Problem[] {
+  return db().select({ p: schema.problems }).from(schema.upsolves)
+    .innerJoin(schema.problems, eq(schema.problems.id, schema.upsolves.problemId))
+    .where(and(eq(schema.upsolves.done, false), gte(schema.upsolves.until, date), eq(schema.problems.solved, false), exclude.length ? notInArray(schema.problems.id, exclude) : undefined))
+    .orderBy(desc(schema.upsolves.addedAt)).all().map((r) => r.p);
+}
+
 export function contestDay(date: string): boolean {
   const s = getSettings();
+  if (s.neetcodeOnly) return false;
   const from = startOfDayMs(date, s.timezone), to = startOfDayMs(addDays(date, 1), s.timezone);
   return !!db().select().from(schema.contests).where(and(eq(schema.contests.joined, true), gte(schema.contests.startUtc, from), lte(schema.contests.startUtc, to - 1))).get();
 }
@@ -222,20 +276,22 @@ function generate(date: string, goalMin: number, doneMin: number, existing: Plan
     .select({ r: schema.reviews, p: schema.problems })
     .from(schema.reviews)
     .innerJoin(schema.problems, eq(schema.problems.id, schema.reviews.problemId))
-    .where(and(eq(schema.reviews.status, "queued"), lte(schema.reviews.dueDate, date)))
-    .orderBy(asc(schema.reviews.dueDate))
+    .where(and(eq(schema.reviews.status, "queued"), eq(schema.reviews.mode, "solve"), lte(schema.reviews.dueDate, date)))
     .all()
-    .filter((d) => retryReady(d.r.lastAttemptId, date));
+    .filter((d) => inFocus(d.p, s) && (s.leetcodePremium || !d.p.paidOnly) && retryReady(d.r.lastAttemptId, date))
+    .sort((a, b) => urgency(diffDays(date, b.r.dueDate), b.r.gapDays) - urgency(diffDays(date, a.r.dueDate), a.r.gapDays) || a.r.dueDate.localeCompare(b.r.dueDate));
   const lastTrack = new Map<number, string>();
   if (due.length) {
     const rows = db().select({ pid: schema.attempts.problemId, t: schema.attempts.trackId }).from(schema.attempts).where(inArray(schema.attempts.problemId, due.map((d) => d.p.id))).orderBy(asc(schema.attempts.startedAt)).all();
     for (const r of rows) if (r.t && r.t !== "review") lastTrack.set(r.pid, r.t);
   }
-  // Re-solves already done today count against the cap.
+  // Re-solves already done today count against the cap. Mixed practice and same-day retries don't,
+  // so a rough day can't push out the scheduled ones.
   const reviewsToday = db()
-    .select({ n: sql<number>`count(*)` })
+    .select({ n: sql<number>`count(distinct ${schema.attempts.problemId})` })
     .from(schema.attempts)
-    .where(and(eq(schema.attempts.isResolve, true), gte(schema.attempts.startedAt, startOfDayMs(date, s.timezone))))
+    .where(and(eq(schema.attempts.isResolve, true), sql`${schema.attempts.source} <> 'mix'`, gte(schema.attempts.startedAt, startOfDayMs(date, s.timezone)),
+      sql`${schema.attempts.problemId} not in (select problem_id from attempts where is_resolve = 0 and started_at >= ${startOfDayMs(date, s.timezone)})`))
     .get()!.n;
   const reviewsQueued = existing.filter((i) => i.kind === "review" && !i.done).length;
 
@@ -244,13 +300,17 @@ function generate(date: string, goalMin: number, doneMin: number, existing: Plan
   const out = buildPlan({
     goalMin,
     doneMin,
-    shares: { neetcode: s.shareNeetcode, codeforces: s.shareCodeforces, cses: s.shareCses },
+    shares: s.neetcodeOnly ? { neetcode: 100, codeforces: 0, cses: 0 } : { neetcode: s.shareNeetcode, codeforces: s.shareCodeforces, cses: s.shareCses },
     dueReviews: toCands(due.map((d) => d.p)).map((c) => ({ ...c, trackId: lastTrack.get(c.problemId) ?? "review" })),
     resolveCap: Math.max(0, s.resolveCap - reviewsToday - reviewsQueued),
     neetcode: toCands(ncProblems),
-    codeforces: toCands(cfCandidates(exclude, mom * 100)),
-    cses: toCands(trackCandidates("cses", exclude, 60)),
-    upsolves: [], // contest problems are never pushed into training (a contest's last problems can be far too hard)
+    codeforces: s.neetcodeOnly ? [] : toCands(cfCandidates(exclude, mom * 100)),
+    cses: s.neetcodeOnly ? [] : toCands(trackCandidates("cses", exclude, 60)),
+    // Off unless you turn it on, and only the first problem you missed (the last ones can be far too hard).
+    upsolves: s.upsolveEnabled && !s.neetcodeOnly ? toCands(upsolveCandidates(date, exclude)) : [],
+    mix: s.mixEvery > 0 || !ncProblems.length ? toCands(mixCandidates([...inQueue, ...due.map((d) => d.p.id)])) : [],
+    mixEvery: s.mixEvery,
+    slotOffset: neetcodeSlotsDone(),
     weakConcepts: weakConcepts(),
     boostConcepts: [...new Set([...weakConcepts(), ...activeBoosts(date)])],
     weakEvery: s.weakEvery,
@@ -323,6 +383,12 @@ export function nextPlanItem(date = today()): PlanItem | null {
   return item ?? null;
 }
 
+/** Not today: hides a queued problem until tomorrow. */
+export function skipProblem(problemId: number, date = today()) {
+  const plan = getPlan(date);
+  savePlan(date, plan.queue.map((i) => (i.problemId === problemId && !i.done ? { ...i, skipped: true } : i)));
+}
+
 function markPlanDone(problemId: number, date: string) {
   const plan = db().select().from(schema.dailyPlans).where(eq(schema.dailyPlans.date, date)).get();
   if (!plan) return;
@@ -339,7 +405,7 @@ export function getAttempt(id: number) {
   return db().select().from(schema.attempts).where(eq(schema.attempts.id, id)).get();
 }
 
-export function startAttempt(problemId: number, trackId: string | null, source: "plan" | "manual" | "upsolve" = "plan"): Attempt {
+export function startAttempt(problemId: number, trackId: string | null, source: "plan" | "manual" | "upsolve" | "mix" = "plan"): Attempt {
   const cur = activeAttempt();
   if (cur) return cur;
   const p = getProblem(problemId);
@@ -387,7 +453,16 @@ export function useHelp(id: number, level: "hint" | "editorial") {
   if (rank[level] > rank[a.helpUsed as keyof typeof rank]) db().update(schema.attempts).set({ helpUsed: level }).where(eq(schema.attempts.id, id)).run();
 }
 
-export type Reveal = { keyIdea: string | null; notes: string | null; images: string[]; totalSec: number; result: string | null; date: number } | null;
+/** Name the pattern before coding. Locked once you've started coding. */
+export function setGuess(id: number, guess: string) {
+  const a = getAttempt(id);
+  if (!a || a.status !== "active") return;
+  if (guess !== "unsure" && !NEETCODE_CONCEPTS.includes(guess) && !db().select().from(schema.concepts).where(eq(schema.concepts.id, guess)).get()) throw new Error("Unknown pattern");
+  if (a.patternGuess && (a.phase === "code" || a.codeSec > 0)) throw new Error("Your guess is locked once you start coding");
+  db().update(schema.attempts).set({ patternGuess: guess }).where(eq(schema.attempts.id, id)).run();
+}
+
+export type Reveal = Note & { totalSec: number; result: string | null; date: number } | null;
 
 /** Previous attempt's notes — only ever returned after the attempt is finished. */
 export function revealFor(attempt: Attempt): Reveal {
@@ -399,16 +474,16 @@ export function revealFor(attempt: Attempt): Reveal {
     .orderBy(desc(schema.attempts.startedAt))
     .get();
   if (!prev) return null;
-  const images = db().select().from(schema.attemptImages).where(eq(schema.attemptImages.attemptId, prev.id)).all().map((i) => `/api/uploads/${i.storageKey}`);
-  return { keyIdea: prev.keyIdea, notes: prev.notes, images, totalSec: prev.thinkSec + prev.stuckSec + prev.codeSec, result: prev.result, date: prev.startedAt };
+  return { ...noteFor(attempt.problemId, attempt.id), totalSec: prev.thinkSec + prev.stuckSec + prev.codeSec, result: prev.result, date: prev.startedAt };
 }
 
-export function finishAttempt(id: number, result: "solved" | "solved_help" | "gave_up") {
+/** `help` = what you used outside the app (e.g. you read the solution on LeetCode). */
+export function finishAttempt(id: number, result: "solved" | "solved_help" | "gave_up", help?: "hint" | "editorial") {
   const a = getAttempt(id);
   if (!a || a.status !== "active") return a;
   const now = Date.now();
   const acc = a.phase === "paused" ? {} : accumulate(a, now);
-  const helpUsed = result === "solved_help" && a.helpUsed === "none" ? "hint" : a.helpUsed;
+  const helpUsed = result !== "solved_help" || a.helpUsed === "editorial" ? a.helpUsed : help ?? "hint";
   db().update(schema.attempts).set({ ...acc, status: "feedback", result, endedAt: now, phaseStartedAt: null, helpUsed }).where(eq(schema.attempts.id, id)).run();
   return getAttempt(id);
 }
@@ -418,7 +493,7 @@ export function discardAttempt(id: number) {
   db().delete(schema.attempts).where(and(eq(schema.attempts.id, id), inArray(schema.attempts.status, ["active", "feedback"]))).run();
 }
 
-export type Feedback = { felt: number; keyIdea: string; slowedBy: string[]; notes?: string };
+export type Feedback = { felt: number; keyIdea: string; slowedBy: string[]; notes?: string; complexity?: string; code?: string };
 
 export function submitFeedback(id: number, f: Feedback) {
   const a = getAttempt(id);
@@ -434,7 +509,8 @@ export function submitFeedback(id: number, f: Feedback) {
   const date = today(s);
 
   db().transaction(() => {
-    db().update(schema.attempts).set({ status: "done", felt: f.felt, keyIdea: f.keyIdea.trim(), slowedBy: f.slowedBy, notes: f.notes ?? null, timeRatio }).where(eq(schema.attempts.id, id)).run();
+    db().update(schema.attempts).set({ status: "done", felt: f.felt, keyIdea: f.keyIdea.trim(), slowedBy: f.slowedBy, notes: f.notes ?? null, complexity: f.complexity?.trim() || null, code: f.code?.trim() ? f.code : null, timeRatio,
+      patternRight: a.patternGuess ? patternIsRight(a.patternGuess, conceptsOf([p.id]).get(p.id) ?? [], p.tags) : null }).where(eq(schema.attempts.id, id)).run();
 
     // Mastery for each concept of this problem.
     const concepts = conceptsOf([p.id]).get(p.id) ?? [];
@@ -449,16 +525,23 @@ export function submitFeedback(id: number, f: Feedback) {
 
     // Spaced repetition.
     const rev = db().select().from(schema.reviews).where(eq(schema.reviews.problemId, p.id)).get();
-    const opts = { weak, rng: Math.random };
+    const early = !!rev && a.source === "mix" && rev.dueDate > date;
+    const opts = { weak, rng: Math.random, early };
+    const mode = (gapDays: number) => modeFor(gapDays, failed(outcome));
     // Failed (gave up / read the solution) and the first try today → one retry later today, then the normal schedule.
     const retryToday = failed(outcome) && !triedEarlierToday(p.id, id, date);
-    if (!rev) {
+    if (rev && rev.status === "retired" && !failed(outcome)) {
+      // Mastered problem came back in mixed practice and you still know it: stays mastered.
+      db().update(schema.reviews).set({ lastTimeSec: totalSec, lastAttemptId: id, updatedAt: Date.now() }).where(eq(schema.reviews.problemId, p.id)).run();
+    } else if (!rev || !a.isResolve) {
+      // First attempt here (a card from an old synced solve is replaced by the real result).
       const n = scheduleNew(outcome, opts);
-      db().insert(schema.reviews).values({ problemId: p.id, dueDate: retryToday ? date : addDays(date, n.dueInDays), gapDays: n.gapDays, cleanStreak: 0, lastTimeSec: totalSec, lastAttemptId: id, reps: 0, updatedAt: Date.now() }).run();
+      const row = { dueDate: retryToday ? date : addDays(date, n.dueInDays), gapDays: n.gapDays, cleanStreak: 0, lastTimeSec: totalSec, lastAttemptId: id, reps: 0, mode: mode(n.gapDays), status: "queued", updatedAt: Date.now() };
+      db().insert(schema.reviews).values({ problemId: p.id, ...row }).onConflictDoUpdate({ target: schema.reviews.problemId, set: row }).run();
     } else {
       const n = scheduleResolve(rev, outcome, opts);
       db().update(schema.reviews).set({
-        dueDate: retryToday ? date : addDays(date, n.dueInDays), gapDays: n.gapDays, cleanStreak: n.cleanStreak, lastTimeSec: totalSec, lastAttemptId: id, reps: n.reps,
+        dueDate: retryToday ? date : addDays(date, n.dueInDays), gapDays: n.gapDays, cleanStreak: n.cleanStreak, lastTimeSec: totalSec, lastAttemptId: id, reps: n.reps, mode: mode(n.gapDays),
         status: n.retired ? "retired" : "queued", updatedAt: Date.now(),
       }).where(eq(schema.reviews.problemId, p.id)).run();
     }
@@ -558,15 +641,33 @@ export function trackProgress(trackId: string) {
   return { total: r.total, solved: r.solved };
 }
 
+/** Full re-solves due (recall cards are counted by cardsLeft). */
 export function dueReviewCount(date = today()) {
-  return db().select({ n: sql<number>`count(*)` }).from(schema.reviews).where(and(eq(schema.reviews.status, "queued"), lte(schema.reviews.dueDate, date))).get()!.n;
+  const s = getSettings();
+  return db().select({ p: schema.problems }).from(schema.reviews).innerJoin(schema.problems, eq(schema.problems.id, schema.reviews.problemId))
+    .where(and(eq(schema.reviews.status, "queued"), eq(schema.reviews.mode, "solve"), lte(schema.reviews.dueDate, date))).all().filter((r) => inFocus(r.p, s)).length;
+}
+
+export type PatternStats = { right: number; total: number; mixups: { guess: string; actual: string; n: number }[] };
+export function patternStats(): PatternStats {
+  const rows = db().select().from(schema.attempts).where(and(eq(schema.attempts.status, "done"), sql`${schema.attempts.patternGuess} is not null`)).all();
+  const cm = conceptsOf([...new Set(rows.map((r) => r.problemId))]);
+  const mix = new Map<string, { guess: string; actual: string; n: number }>();
+  for (const r of rows) {
+    if (r.patternRight) continue;
+    const actual = cm.get(r.problemId)?.[0] ?? "?";
+    const e = mix.get(`${r.patternGuess}>${actual}`) ?? { guess: r.patternGuess!, actual, n: 0 };
+    e.n++;
+    mix.set(`${r.patternGuess}>${actual}`, e);
+  }
+  return { right: rows.filter((r) => r.patternRight).length, total: rows.length, mixups: [...mix.values()].sort((a, b) => b.n - a.n).slice(0, 6) };
 }
 
 /** Wipes all training history. Solves synced from your platform accounts stay solved. */
 export function resetProgress() {
   const d = db();
   d.transaction(() => {
-    for (const t of [schema.attemptImages, schema.attempts, schema.reviews, schema.conceptMastery, schema.topicBoosts, schema.dailyPlans, schema.upsolves, schema.sentNotifications]) d.delete(t).run();
+    for (const t of [schema.recalls, schema.attemptImages, schema.attempts, schema.reviews, schema.conceptMastery, schema.topicBoosts, schema.dailyPlans, schema.upsolves, schema.sentNotifications]) d.delete(t).run();
     d.update(schema.problems).set({ solved: false, solvedAt: null, solvedSource: null }).where(eq(schema.problems.solvedSource, "app")).run();
     const cf = d.select().from(schema.accounts).where(eq(schema.accounts.platform, "codeforces")).get();
     const lo = cf?.rating ? Math.max(800, Math.floor(cf.rating / 100) * 100) : 800;

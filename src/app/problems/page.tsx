@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { CONCEPTS, CONCEPT_BY_ID } from "@/lib/concepts";
+import { CONCEPTS, CONCEPT_BY_ID, NEETCODE_CONCEPTS } from "@/lib/concepts";
 import { conceptsOf } from "@/lib/server/problems";
+import { getSettings } from "@/lib/server/settings";
 import { ensureSeeded } from "@/lib/server/seed";
 import { diffColor, PLATFORM_META, RESULT_COLOR, RESULT_LABEL } from "@/lib/ui";
 import { SolvedToggle, TrainThis } from "@/components/RowActions";
@@ -19,9 +20,11 @@ export default async function ProblemsPage({ searchParams }: { searchParams: Pro
   const page = Math.max(1, Number(sp.page) || 1);
   const P = schema.problems;
 
+  const only = getSettings().neetcodeOnly;
   const where: SQL[] = [];
+  if (only) where.push(sql`${P.id} in (select problem_id from track_items where track_id = 'neetcode250')`);
   if (sp.q) where.push(like(P.title, `%${sp.q}%`));
-  if (sp.platform) where.push(eq(P.platform, sp.platform));
+  if (sp.platform && !only) where.push(eq(P.platform, sp.platform));
   if (sp.min) where.push(sql`${P.normRating} >= ${Number(sp.min)}`);
   if (sp.max) where.push(sql`${P.normRating} <= ${Number(sp.max)}`);
   if (sp.status === "solved") where.push(eq(P.solved, true));
@@ -49,19 +52,19 @@ export default async function ProblemsPage({ searchParams }: { searchParams: Pro
       <div className="flex items-end justify-between">
         <div>
           <h1 className="text-2xl font-semibold">Problem bank</h1>
-          <p className="text-mute">{total.toLocaleString()} problems · ratings normalized to the Codeforces scale</p>
+          <p className="text-mute">{total.toLocaleString()} problems{only ? " in NeetCode 250" : ""} · ratings normalized to the Codeforces scale</p>
         </div>
       </div>
 
       <form className="card card-pad grid gap-3 md:grid-cols-[2fr_1fr_1.4fr_1fr_0.7fr_0.7fr_1fr_auto]">
         <input name="q" defaultValue={sp.q} placeholder="Search title…" className="input" />
-        <select name="platform" defaultValue={sp.platform ?? ""} className="input">
+        <select name="platform" defaultValue={only ? "leetcode" : sp.platform ?? ""} className="input" disabled={only}>
           <option value="">All platforms</option>
           {Object.entries(PLATFORM_META).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </select>
         <select name="concept" defaultValue={sp.concept ?? ""} className="input">
           <option value="">All concepts</option>
-          {CONCEPTS.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          {CONCEPTS.filter((c) => !only || NEETCODE_CONCEPTS.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
         <select name="status" defaultValue={sp.status ?? ""} className="input">
           <option value="">Any status</option>

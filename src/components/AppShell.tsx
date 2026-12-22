@@ -15,7 +15,7 @@ export default function AppShell({ status, children }: { status: Status; childre
   if (path.startsWith("/train")) return <div className="h-dvh overflow-hidden">{children}</div>;
   return (
     <div className="flex h-dvh overflow-hidden">
-      <Sidebar />
+      <Sidebar neetcodeOnly={status.neetcodeOnly} />
       <div className="flex min-w-0 flex-1 flex-col">
         <HeaderBar initial={status} />
         <main id="main" className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scroll-thin">{children}</main>

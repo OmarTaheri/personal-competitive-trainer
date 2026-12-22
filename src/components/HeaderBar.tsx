@@ -79,7 +79,9 @@ export default function HeaderBar({ initial }: { initial: Status }) {
       </Metric>
 
       <div className="ml-auto">
-        {nc && meta ? (
+        {st.neetcodeOnly ? (
+          <Link href="/cards" className="text-sm text-mute hover:text-accent">{st.cardsLeft ? `${st.cardsLeft} recall card${st.cardsLeft > 1 ? "s" : ""} due` : "Recall cards done"}</Link>
+        ) : nc && meta ? (
           <a href={nc.url} target="_blank" rel="noreferrer" className="group flex items-center gap-2.5 text-sm" title={new Date(nc.startUtc).toLocaleString(undefined, { timeZone: st.timezone })}>
             <span className="rounded px-1.5 py-0.5 text-[10px] font-bold text-white" style={{ background: meta.color }}>{meta.short}</span>
             <span className="max-w-[16rem] truncate text-mute group-hover:text-ink">{nc.name}</span>

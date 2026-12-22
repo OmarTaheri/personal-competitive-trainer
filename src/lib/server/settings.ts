@@ -8,10 +8,16 @@ export function getSettings(): Settings {
   const db = getDb();
   let s = db.select().from(schema.settings).where(eq(schema.settings.id, 1)).get();
   if (!s) {
-    db.insert(schema.settings).values({ id: 1, atcoderTable: JSON.stringify(DEFAULT_ATCODER_TABLE), codechefTable: JSON.stringify(DEFAULT_CODECHEF_TABLE) }).run();
+    db.insert(schema.settings).values({ id: 1, ...localTimezone(), atcoderTable: JSON.stringify(DEFAULT_ATCODER_TABLE), codechefTable: JSON.stringify(DEFAULT_CODECHEF_TABLE) }).run();
     s = db.select().from(schema.settings).where(eq(schema.settings.id, 1)).get()!;
   }
   return s;
+}
+
+/** Start in the computer's time zone. Servers usually run in UTC, which says nothing about you, so keep the default there. */
+function localTimezone(): { timezone?: string } {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return tz && tz !== "UTC" && !tz.startsWith("Etc/") ? { timezone: tz } : {};
 }
 
 export function updateSettings(patch: Partial<Settings>) {

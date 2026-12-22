@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const I = {
   home: "M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z",
   train: "M8 5v14l11-7z",
+  cards: "M7 4h13v13H7zM4 7v13h13M11 10.5h5",
   problems: "M4 6h16M4 12h16M4 18h10",
   log: "M7 3h8l4 4v14H7zM15 3v4h4M10 12h6M10 16h6",
   calendar: "M4 6h16v15H4zM4 10h16M9 3v5M15 3v5",
@@ -18,6 +19,7 @@ const I = {
 const NAV: { href: string; icon: keyof typeof I; label: string }[] = [
   { href: "/", icon: "home", label: "Home" },
   { href: "/train", icon: "train", label: "Train" },
+  { href: "/cards", icon: "cards", label: "Recall" },
   { href: "/neetcode", icon: "neetcode", label: "NeetCode 250" },
   { href: "/problems", icon: "problems", label: "Problems" },
   { href: "/log", icon: "log", label: "Log" },
@@ -27,14 +29,14 @@ const NAV: { href: string; icon: keyof typeof I; label: string }[] = [
   { href: "/settings", icon: "settings", label: "Settings" },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ neetcodeOnly }: { neetcodeOnly: boolean }) {
   const path = usePathname();
   return (
     <aside className="flex h-dvh w-[4.5rem] shrink-0 flex-col items-center gap-1 border-r border-line bg-panel py-4">
       <Link href="/" className="mb-3 grid h-9 w-9 place-items-center rounded-md bg-panel2 font-mono text-sm font-bold text-ink" title="CP Training">
         {"</>"}
       </Link>
-      {NAV.map((n) => {
+      {NAV.filter((n) => !neetcodeOnly || n.href !== "/calendar").map((n) => {
         const active = n.href === "/" ? path === "/" : path.startsWith(n.href);
         return (
           <Link key={n.href} href={n.href} title={n.label}

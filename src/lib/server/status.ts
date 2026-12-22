@@ -1,6 +1,7 @@
 import { getProblem } from "./problems";
+import { cardsLeft } from "./cards";
 import { getSettings, today } from "./settings";
-import { activeAttempt, attemptSeconds, goalFor, levelFromXp, minutesOn, streak, xpTotal, getPlan } from "./training";
+import { activeAttempt, attemptSeconds, goalFor, levelFromXp, minutesOn, pauseForgotten, streak, xpTotal, getPlan } from "./training";
 import { upcomingContests } from "./sync";
 import { ensureSeeded } from "./seed";
 
@@ -15,10 +16,13 @@ export type Status = {
   nextContest: { name: string; platform: string; startUtc: number; durationSec: number; url: string } | null;
   active: { id: number; title: string; url: string; phase: string; status: string; baseSec: number; phaseStartedAt: number | null } | null;
   queueLeft: number;
+  cardsLeft: number;
+  neetcodeOnly: boolean;
 };
 
 export function getStatus(): Status {
   ensureSeeded();
+  pauseForgotten();
   const s = getSettings();
   const date = today(s);
   const xp = xpTotal();
@@ -33,7 +37,7 @@ export function getStatus(): Status {
     };
   }
   const now = Date.now();
-  const next = upcomingContests(5, now).find((c) => c.startUtc > now) ?? null;
+  const next = s.neetcodeOnly ? null : upcomingContests(5, now).find((c) => c.startUtc > now) ?? null;
   const plan = getPlan(date);
   return {
     date,
@@ -47,6 +51,8 @@ export function getStatus(): Status {
     nextContest: next && { name: next.name, platform: next.platform, startUtc: next.startUtc, durationSec: next.durationSec, url: next.url },
     active,
     queueLeft: plan.queue.filter((i) => !i.done && !i.skipped).length,
+    cardsLeft: cardsLeft(date),
+    neetcodeOnly: s.neetcodeOnly,
   };
 }
 

@@ -10,6 +10,10 @@
  *    Codeforces random in window (×2 weight for weak / boosted concepts),
  *    CSES in section order (boosted problems pulled forward within the next few).
  * 4. Upsolve problems from recent contests go in before secondary tracks.
+ * 4b. Mixed practice: every `mixEvery`th NeetCode slot is an already-solved problem from a
+ *    finished topic, so the list order doesn't tell you the technique.
+ *    `slotOffset` = NeetCode problems served so far; without it the slot count would restart
+ *    every time the plan is rebuilt and the weak / mix slots would never be reached.
  * 5. Adaptive (the plan is rebuilt after every problem):
  *    - `focus`: concepts you just struggled with (help / gave up / slow). The very next
  *      NeetCode slot takes the next unsolved *list* problem of that concept, and focus
@@ -19,7 +23,7 @@
  */
 
 export type Cand = { problemId: number; concepts: string[]; expectedMin: number; difficulty?: string | null };
-export type PlannedItem = { problemId: number; trackId: string; kind: "new" | "review" | "upsolve"; expectedMin: number };
+export type PlannedItem = { problemId: number; trackId: string; kind: "new" | "review" | "upsolve" | "mix"; expectedMin: number };
 
 export type PlanInput = {
   goalMin: number;
@@ -36,6 +40,9 @@ export type PlanInput = {
   weakEvery: number;
   focus?: string[]; // concepts you struggled with today, most recent first
   momentum?: number; // -2..2 from today's last results
+  mix?: Cand[]; // solved problems from finished topics, best pick first
+  mixEvery?: number;
+  slotOffset?: number;
   exclude?: Set<number>; // problems already in today's queue
   rng?: () => number;
 };
@@ -57,7 +64,7 @@ export function buildPlan(inp: PlanInput): PlanOutput {
   // NeetCode finished → its share goes to Codeforces.
   let { neetcode: sN, codeforces: sC, cses: sS } = inp.shares;
   const ncLeft = inp.neetcode.filter((c) => !used.has(c.problemId));
-  if (ncLeft.length === 0) { sC += sN; sN = 0; }
+  if (ncLeft.length === 0 && inp.codeforces.length) { sC += sN; sN = 0; }
   const total = sN + sC + sS || 1;
 
   // Upsolves come out of the Codeforces/secondary budget first.
@@ -76,7 +83,8 @@ export function buildPlan(inp: PlanInput): PlanOutput {
   // --- NeetCode ---
   const ncItems: PlannedItem[] = [];
   let ncMin = 0;
-  let slot = 0;
+  let picked = 0;
+  const mixLeft = () => (inp.mix ?? []).find((c) => !used.has(c.problemId));
   const focus = inp.focus ?? [];
   const weakOrder = [...new Set([...focus, ...inp.weakConcepts])];
   const fromConcepts = (list: string[]) => {
@@ -87,18 +95,22 @@ export function buildPlan(inp: PlanInput): PlanOutput {
     return undefined;
   };
   while (ncMin < budget.nc) {
-    slot++;
+    picked++;
+    const slot = (inp.slotOffset ?? 0) + picked;
     let pick: Cand | undefined;
-    if (slot === 1 && focus.length) pick = fromConcepts(focus); // reinforce what you just struggled with
-    else if (slot === 1 && (inp.momentum ?? 0) >= 2) {
+    let kind: "new" | "mix" = "new";
+    if (picked === 1 && focus.length) pick = fromConcepts(focus); // reinforce what you just struggled with
+    else if (picked === 1 && (inp.momentum ?? 0) >= 2) {
       // On a roll: next harder list problem (within the next few) instead of an easy one.
       pick = ncLeft.filter((c) => !used.has(c.problemId)).slice(0, 8).find((c) => c.difficulty === "Medium" || c.difficulty === "Hard");
     }
     if (!pick && inp.weakEvery > 0 && slot % inp.weakEvery === 0) pick = fromConcepts(weakOrder);
+    if (!pick && inp.mixEvery && slot % inp.mixEvery === 0 && (pick = mixLeft())) kind = "mix";
     pick ??= ncLeft.find((c) => !used.has(c.problemId));
+    if (!pick && (pick = mixLeft())) kind = "mix"; // list finished: keep practising old ones
     if (!pick) break;
     take(pick);
-    ncItems.push({ problemId: pick.problemId, trackId: "neetcode250", kind: "new", expectedMin: pick.expectedMin });
+    ncItems.push({ problemId: pick.problemId, trackId: "neetcode250", kind, expectedMin: pick.expectedMin });
     ncMin += pick.expectedMin;
   }
 

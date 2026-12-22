@@ -7,6 +7,7 @@ import { api, PLATFORM_META, refreshHeader } from "@/lib/ui";
 type S = {
   displayName: string; timezone: string; dailyGoalMin: number; shareNeetcode: number; shareCodeforces: number; shareCses: number;
   hintDelayMin: number; editorialDelayMin: number; idlePauseMin: number; resolveCap: number; showCfTags: boolean; contestDayFactor: number;
+  neetcodeOnly: boolean; leetcodePremium: boolean; mixEvery: number; cardCap: number; upsolveEnabled: boolean;
   weakEvery: number; digestHour: number; telegramChatId: string; clistUsername: string; atcoderTable: string; codechefTable: string;
 };
 type Account = { platform: string; handle: string; rating: number | null; lastSyncedAt: number | null; lastStatus: string | null };
@@ -45,6 +46,8 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
   }, []);
 
   const set = <K extends keyof S>(k: K, v: S[K]) => setS((x) => ({ ...x, [k]: v }));
+  const only = s.neetcodeOnly;
+  const platforms = only ? (["leetcode"] as const) : PLATFORMS;
   const shareSum = s.shareNeetcode + s.shareCodeforces + s.shareCses;
 
   const save = async () => {
@@ -105,9 +108,13 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
     <div className="mx-auto max-w-5xl space-y-6 pb-24">
       <h1 className="text-2xl font-semibold">Settings</h1>
 
+      <Section title="Focus" desc="NeetCode only hides Codeforces, CSES and contests everywhere and gives all your minutes to NeetCode 250. Nothing is deleted, so you can switch back any time.">
+        <Toggle on={only} set={(v) => set("neetcodeOnly", v)} yes="NeetCode 250 only" no="All platforms" />
+      </Section>
+
       <Section title="Linked accounts" desc="Problems you already solved on each platform get marked, so the planner never serves them as new.">
         <div className="grid gap-4 md:grid-cols-2">
-          {PLATFORMS.map((p) => {
+          {platforms.map((p) => {
             const acc = accounts.find((a) => a.platform === p);
             const m = PLATFORM_META[p];
             const busy = running.some((r) => r.includes(p));
@@ -135,33 +142,35 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
         </div>
       </Section>
 
-      <Section title="clist.by (contests from every platform)" desc="Free account at clist.by → your profile → API. Without it, contests come from Codeforces, LeetCode, AtCoder and CodeChef directly.">
+      {!only && <Section title="clist.by (contests from every platform)" desc="Free account at clist.by → your profile → API. Without it, contests come from Codeforces, LeetCode, AtCoder and CodeChef directly.">
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="clist username"><input className="input" value={s.clistUsername} onChange={(e) => set("clistUsername", e.target.value)} /></Field>
           <Secret label="clist API key" masked={secrets.clistKey} value={sec.clistKey} onChange={(v) => setSec((x) => ({ ...x, clistKey: v }))} onClear={() => clearSecret("clistKey")} />
         </div>
-      </Section>
+      </Section>}
 
-      <Section title="Daily goal & tracks" desc="Shares are minutes, not problem counts. When NeetCode 250 hits 100% its share moves to Codeforces.">
+      <Section title="Daily goal & practice" desc={only ? undefined : "Shares are minutes, not problem counts. When NeetCode 250 hits 100% its share moves to Codeforces."}>
         <div className="grid gap-4 md:grid-cols-4">
           <Field label="Name"><input className="input" value={s.displayName} onChange={(e) => set("displayName", e.target.value)} /></Field>
           <Field label="Daily goal (minutes)"><Num v={s.dailyGoalMin} on={(v) => set("dailyGoalMin", v)} /></Field>
           <Field label="Time zone"><input className="input" value={s.timezone} onChange={(e) => set("timezone", e.target.value)} list="tzs" /></Field>
-          <Field label="Contest-day goal factor"><Num v={s.contestDayFactor} step={0.1} on={(v) => set("contestDayFactor", v)} /></Field>
+          {!only && <Field label="Contest-day goal factor"><Num v={s.contestDayFactor} step={0.1} on={(v) => set("contestDayFactor", v)} /></Field>}
         </div>
-        <datalist id="tzs">{["Asia/Bangkok", "UTC", "Europe/London", "Europe/Berlin", "America/New_York", "America/Los_Angeles", "Asia/Tokyo", "Asia/Dubai", "Asia/Riyadh", "Asia/Kolkata"].map((t) => <option key={t} value={t} />)}</datalist>
-        <div className="mt-5 grid gap-4 md:grid-cols-3">
+        <datalist id="tzs">{["Africa/Casablanca", "Asia/Bangkok", "UTC", "Europe/London", "Europe/Berlin", "America/New_York", "America/Los_Angeles", "Asia/Tokyo", "Asia/Dubai", "Asia/Riyadh", "Asia/Kolkata"].map((t) => <option key={t} value={t} />)}</datalist>
+        {!only && <div className="mt-5 grid gap-4 md:grid-cols-3">
           <Share label="NeetCode 250" color="#4ba0f2" v={s.shareNeetcode} on={(v) => set("shareNeetcode", v)} />
           <Share label="Codeforces" color="#6aa56f" v={s.shareCodeforces} on={(v) => set("shareCodeforces", v)} />
           <Share label="CSES" color="#4ba0f2" v={s.shareCses} on={(v) => set("shareCses", v)} />
-        </div>
-        {shareSum !== 100 && <div className="mt-2 text-sm text-amber">Shares add up to {shareSum}% — they're normalized, but 100% is easier to read.</div>}
+        </div>}
+        {!only && shareSum !== 100 && <div className="mt-2 text-sm text-amber">Shares add up to {shareSum}% — they're normalized, but 100% is easier to read.</div>}
         <div className="mt-5 grid gap-4 md:grid-cols-3">
           <Field label="Weak-topic slot: every Nth NeetCode problem (0 = off)"><Num v={s.weakEvery} on={(v) => set("weakEvery", v)} /></Field>
           <Field label="Re-solves per day (cap)"><Num v={s.resolveCap} on={(v) => set("resolveCap", v)} /></Field>
-          <Field label="Codeforces tags while solving">
-            <button className={`btn w-full ${s.showCfTags ? "!border-green/60 text-green" : ""}`} onClick={() => set("showCfTags", !s.showCfTags)}>{s.showCfTags ? "Shown" : "Hidden (contest mode)"}</button>
-          </Field>
+          <Field label="Recall cards per day (cap)"><Num v={s.cardCap} on={(v) => set("cardCap", v)} /></Field>
+          <Field label="Mixed practice: every Nth problem from a finished topic (0 = off)"><Num v={s.mixEvery} on={(v) => set("mixEvery", v)} /></Field>
+          <Field label="Topic while solving"><Toggle on={s.showCfTags} set={(v) => set("showCfTags", v)} yes="Shown" no="Hidden until you finish" /></Field>
+          <Field label="LeetCode Premium problems"><Toggle on={s.leetcodePremium} set={(v) => set("leetcodePremium", v)} yes="Included, I have Premium" no="Left out" /></Field>
+          {!only && <Field label="After a contest"><Toggle on={s.upsolveEnabled} set={(v) => set("upsolveEnabled", v)} yes="Add the first problem I missed" no="Add nothing" /></Field>}
         </div>
       </Section>
 
@@ -177,7 +186,7 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
         </div>
       </Section>
 
-      <Section title="Notifications" desc="Contest reminders 1 hour and 10 minutes before, plus a daily count of re-solves (no names).">
+      <Section title="Notifications" desc={`${only ? "A" : "Contest reminders 1 hour and 10 minutes before, plus a"} daily count of recall cards and re-solves (no names).`}>
         <div className="flex flex-wrap items-center gap-3">
           <button className="btn btn-primary" onClick={enablePush}>Enable browser notifications</button>
           <button className="btn" onClick={() => test("push")}>Send test</button>
@@ -192,15 +201,15 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
         <button className="btn mt-3" onClick={() => test("telegram")}>Send Telegram test</button>
       </Section>
 
-      <Section title="Problem bank & sync" desc="Runs automatically: problems + solves every 6 h, contests every hour.">
+      <Section title="Problem bank & sync" desc={`Runs automatically: problems + solves every 6 h${only ? "" : ", contests every hour"}.`}>
         <div className="flex flex-wrap gap-2">
-          {counts.map((c) => <span key={c.platform} className="chip">{PLATFORM_META[c.platform]?.label ?? c.platform}: {c.total.toLocaleString()} problems · {c.solved ?? 0} solved</span>)}
+          {counts.filter((c) => !only || c.platform === "leetcode").map((c) => <span key={c.platform} className="chip">{PLATFORM_META[c.platform]?.label ?? c.platform}: {c.total.toLocaleString()} problems · {c.solved ?? 0} solved</span>)}
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
           <button className="btn btn-primary" onClick={() => sync("all")}>Sync everything now</button>
           <button className="btn" onClick={() => sync("solves")}>Sync solves</button>
-          <button className="btn" onClick={() => sync("contests")}>Sync contests</button>
-          {["leetcode", "codeforces", "atcoder"].map((p) => <button key={p} className="btn" onClick={() => sync("problems", p)}>Import {PLATFORM_META[p].label} problems</button>)}
+          {!only && <button className="btn" onClick={() => sync("contests")}>Sync contests</button>}
+          {(only ? ["leetcode"] : ["leetcode", "codeforces", "atcoder"]).map((p) => <button key={p} className="btn" onClick={() => sync("problems", p)}>Import {PLATFORM_META[p].label} problems</button>)}
         </div>
         {running.length > 0 && <div className="mt-3 text-sm text-accent">Running: {running.join(", ")}</div>}
         <div className="mt-4 max-h-72 overflow-auto rounded-md border border-line scroll-thin">
@@ -213,7 +222,7 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
         </div>
       </Section>
 
-      <Section title="Imports" desc="Curated lists import as tracks; CSES progress can be imported from its problem page.">
+      <Section title="Imports" desc={only ? undefined : "Curated lists import as tracks; CSES progress can be imported from its problem page."}>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <Field label="Replace NeetCode 250 track from CSV" hint="Columns: position,topic,title,difficulty,slug[,leetcode_url,video]. The bundled list is data/seed/neetcode250.csv.">
@@ -221,16 +230,16 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
             </Field>
             <button className="btn mt-2" disabled={!csv.trim()} onClick={() => doImport("neetcode", csv)}>Import CSV</button>
           </div>
-          <div>
+          {!only && <div>
             <Field label="CSES solved problems" hint="Log in at cses.fi/problemset, press Ctrl+U (view source), select all, paste here.">
               <textarea className="input min-h-28 font-mono text-xs" value={csesHtml} onChange={(e) => setCsesHtml(e.target.value)} placeholder="<html>…" />
             </Field>
             <button className="btn mt-2" disabled={!csesHtml.trim()} onClick={() => doImport("cses", csesHtml)}>Import CSES progress</button>
-          </div>
+          </div>}
         </div>
       </Section>
 
-      <Section title="Rating normalization" desc="Lookup tables [[platform difficulty, Codeforces rating], …]; linear in between. LeetCode: Easy 800–1100, Medium 1200–1700, Hard 1800–2400, placed by acceptance-rate percentile within the difficulty. CSES: section band by solver count.">
+      {!only && <Section title="Rating normalization" desc="Lookup tables [[platform difficulty, Codeforces rating], …]; linear in between. LeetCode: Easy 800–1100, Medium 1200–1700, Hard 1800–2400, placed by acceptance-rate percentile within the difficulty. CSES: section band by solver count.">
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="AtCoder difficulty → CF"><textarea className="input min-h-20 font-mono text-xs" value={s.atcoderTable} onChange={(e) => set("atcoderTable", e.target.value)} /></Field>
           <Field label="CodeChef difficulty → CF"><textarea className="input min-h-20 font-mono text-xs" value={s.codechefTable} onChange={(e) => set("codechefTable", e.target.value)} /></Field>
@@ -239,7 +248,7 @@ export default function SettingsClient({ settings, secrets, accounts, log: initi
           <button className="btn" onClick={() => sync("ratings")}>Recompute all ratings</button>
           <span className="text-xs text-dim">Save first if you changed a table. Also runs after every LeetCode / AtCoder import.</span>
         </div>
-      </Section>
+      </Section>}
 
       <Section title="Backup">
         <a className="btn" href="/api/export">Download database backup</a>
@@ -269,7 +278,7 @@ function ResetCard({ onDone, onError }: { onDone: () => void; onError: (m: strin
       <h2 className="text-xl font-bold text-red">Danger zone · Reset all progress</h2>
       <p className="mt-1 text-sm text-mute">
         Deletes every attempt, note and image, the re-solve schedule, weak-topic scores, XP / level and today&apos;s plan. Problems solved on your linked
-        accounts (LeetCode, Codeforces, …) stay solved. Download a backup first if you might want it back.
+        accounts stay solved. Download a backup first if you might want it back.
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <input className="input !w-56 font-mono" placeholder="type RESET" value={typed} onChange={(e) => setTyped(e.target.value)} />
@@ -303,6 +312,10 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
       {hint && <span className="mt-1 block text-xs text-dim">{hint}</span>}
     </label>
   );
+}
+
+function Toggle({ on, set, yes, no }: { on: boolean; set: (v: boolean) => void; yes: string; no: string }) {
+  return <button type="button" aria-pressed={on} className={`btn ${on ? "!border-green/60 text-green" : ""}`} onClick={() => set(!on)}>{on ? yes : no}</button>;
 }
 
 function Num({ v, on, step = 1 }: { v: number; on: (v: number) => void; step?: number }) {

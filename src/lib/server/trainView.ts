@@ -2,13 +2,14 @@ import { and, desc, eq, gte } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Attempt, Problem } from "@/db/schema";
 import { startOfDayMs } from "@/lib/time";
+import { cardsLeft } from "./cards";
 import { conceptKeys, type ConceptKey } from "./home";
-import { CONCEPT_BY_ID } from "@/lib/concepts";
+import { CONCEPT_BY_ID, patternIsRight } from "@/lib/concepts";
 import { TRACK_LABEL } from "@/lib/ui";
 import { leetcodeHints } from "@/lib/adapters/leetcode";
 import { conceptsOf, getProblem, getProblems } from "./problems";
 import { getSettings, today } from "./settings";
-import { activeAttempt, expectedFor, getPlan, imagesFor, minutesOn, nextPlanItem, revealFor, type Reveal } from "./training";
+import { activeAttempt, expectedFor, getPlan, imagesFor, minutesOn, nextPlanItem, pauseForgotten, revealFor, type Reveal } from "./training";
 
 export type ProblemView = {
   id: number;
@@ -18,7 +19,7 @@ export type ProblemView = {
   difficulty: string | null;
   rating: number | null;
   track: string;
-  tags: string[] | null; // null = hidden (Codeforces blind mode)
+  tags: string[] | null; // null = hidden until you finish, so you practise spotting the pattern
   expectedMin: number;
 };
 
@@ -27,7 +28,10 @@ export type Suggestion = { id: number; title: string; platform: string; difficul
 
 export type TrainView = {
   settings: { hintDelayMin: number; editorialDelayMin: number; idlePauseMin: number; showCfTags: boolean };
-  attempt: Pick<Attempt, "id" | "status" | "phase" | "thinkSec" | "stuckSec" | "codeSec" | "phaseStartedAt" | "helpUsed" | "result" | "startedAt"> | null;
+  attempt: Pick<Attempt, "id" | "status" | "phase" | "thinkSec" | "stuckSec" | "codeSec" | "phaseStartedAt" | "helpUsed" | "result" | "startedAt" | "patternGuess"> | null;
+  /** Your guess vs the real topic, once the attempt is finished. */
+  pattern: { guess: string | null; right: boolean; actual: string } | null;
+  cardsLeft: number;
   problem: ProblemView | null;
   queue: { left: number; total: number; doneMin: number; goalMin: number };
   suggestions: Suggestion[];
@@ -50,9 +54,9 @@ export function blindTrack(trackId: string | null, p: Pick<Problem, "platform" |
   return TRACK_LABEL.manual;
 }
 
-export function problemView(p: Problem, trackId: string | null): ProblemView {
+export function problemView(p: Problem, trackId: string | null, finished = false): ProblemView {
   const s = getSettings();
-  const blind = p.platform === "codeforces" && !s.showCfTags;
+  const blind = !finished && !s.showCfTags;
   const concepts = (conceptsOf([p.id]).get(p.id) ?? []).map((c) => CONCEPT_BY_ID.get(c)?.name ?? c);
   const tags = p.platform === "leetcode" && p.section ? [p.section] : p.tags.length ? p.tags : concepts;
   return {
@@ -70,6 +74,7 @@ export function problemView(p: Problem, trackId: string | null): ProblemView {
 }
 
 export function trainView(): TrainView {
+  pauseForgotten();
   const s = getSettings();
   const date = today(s);
   const plan = getPlan(date);
@@ -77,7 +82,7 @@ export function trainView(): TrainView {
   let problem: ProblemView | null = null;
   if (a) {
     const p = getProblem(a.problemId);
-    if (p) problem = problemView(p, a.trackId);
+    if (p) problem = problemView(p, a.trackId, a.status === "feedback");
   } else {
     const item = nextPlanItem(date);
     if (item) {
@@ -100,16 +105,25 @@ export function trainView(): TrainView {
   });
   return {
     settings: { hintDelayMin: s.hintDelayMin, editorialDelayMin: s.editorialDelayMin, idlePauseMin: s.idlePauseMin, showCfTags: s.showCfTags },
-    attempt: a ? { id: a.id, status: a.status, phase: a.phase, thinkSec: a.thinkSec, stuckSec: a.stuckSec, codeSec: a.codeSec, phaseStartedAt: a.phaseStartedAt, helpUsed: a.helpUsed, result: a.result, startedAt: a.startedAt } : null,
+    attempt: a ? { id: a.id, status: a.status, phase: a.phase, thinkSec: a.thinkSec, stuckSec: a.stuckSec, codeSec: a.codeSec, phaseStartedAt: a.phaseStartedAt, helpUsed: a.helpUsed, result: a.result, startedAt: a.startedAt, patternGuess: a.patternGuess } : null,
+    pattern: a && a.status === "feedback" ? patternResult(a) : null,
+    cardsLeft: cardsLeft(date),
     problem,
     queue: { left: fresh.queue.filter((i) => !i.done && !i.skipped).length, total: fresh.queue.length, doneMin: Math.round(minutesOn(date)), goalMin: plan.goalMin },
     suggestions,
     reveal: a && a.status === "feedback" ? revealFor(a) : null,
     images: a ? imagesFor([a.id]).get(a.id) ?? [] : [],
-    keys: conceptKeys(),
+    // No focus marks here: the next problem usually is the focus topic, which would give it away.
+    keys: conceptKeys().map((k) => ({ ...k, focus: false })),
     last: a ? null : lastFinished(startOfDayMs(date, s.timezone)),
     serverNow: Date.now(),
   };
+}
+
+function patternResult(a: Attempt): TrainView["pattern"] {
+  const p = getProblem(a.problemId);
+  const concepts = p ? conceptsOf([p.id]).get(p.id) ?? [] : [];
+  return { guess: a.patternGuess, right: !!a.patternGuess && patternIsRight(a.patternGuess, concepts, p?.tags ?? []), actual: concepts.map((c) => CONCEPT_BY_ID.get(c)?.name ?? c).join(", ") || "?" };
 }
 
 export type HelpContent = { kind: "hint" | "editorial"; hints: string[]; links: { label: string; url: string }[] };

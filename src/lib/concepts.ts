@@ -81,6 +81,17 @@ export const NEETCODE_TOPIC_MAP: Record<string, string[]> = {
   "Bit Manipulation": ["bit-manipulation"],
 };
 
+/** The patterns you choose from when you name the technique before coding. */
+export const NEETCODE_CONCEPTS = [...new Set(Object.values(NEETCODE_TOPIC_MAP).flat())];
+
+/** Tags too broad to count as naming the pattern ("array" fits almost everything). */
+const BROAD_TAGS = new Set(["array", "string", "math", "sorting", "simulation"]);
+
+/** Right = the problem's own topic, or a technique the platform also tags it with. */
+export function patternIsRight(guess: string, concepts: string[], tags: string[]): boolean {
+  return concepts.includes(guess) || conceptsForTags(tags.filter((t) => !BROAD_TAGS.has(t.toLowerCase()))).includes(guess);
+}
+
 /** CSES section → concepts. */
 export const CSES_SECTION_MAP: Record<string, string[]> = {
   "Introductory Problems": ["implementation"],

@@ -1,9 +1,9 @@
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { CONCEPTS } from "@/lib/concepts";
+import { CONCEPT_BY_ID, CONCEPTS } from "@/lib/concepts";
 import { level } from "@/lib/engine/mastery";
-import { cfWindow, minutesSeries, trackProgress } from "@/lib/server/training";
-import { getAccount } from "@/lib/server/settings";
+import { cfWindow, minutesSeries, patternStats, trackProgress } from "@/lib/server/training";
+import { getAccount, getSettings } from "@/lib/server/settings";
 import { SLOWED_BY } from "@/lib/ui";
 import StatsCharts from "./StatsCharts";
 import ConceptKeyboard from "@/components/ConceptKeyboard";
@@ -42,13 +42,16 @@ export default function StatsPage() {
     avgFelt: done.length ? Math.round((done.reduce((s, { a }) => s + (a.felt ?? 0), 0) / done.length) * 10) / 10 : 0,
   };
 
+  const only = getSettings().neetcodeOnly;
+  const pat = patternStats();
+  const cname = (id: string) => CONCEPT_BY_ID.get(id)?.name ?? "Not sure";
   const cses = trackProgress("cses");
   const cfRating = getAccount("codeforces")?.rating;
 
   return (
     <div className="mx-auto max-w-[1120px] space-y-6 pb-6">
       <h1 className="text-2xl font-semibold">Stats</h1>
-      <div className="card grid grid-cols-2 divide-line md:grid-cols-3 xl:grid-cols-9 xl:divide-x">
+      <div className={`card grid grid-cols-2 divide-line md:grid-cols-3 ${only ? "xl:grid-cols-8" : "xl:grid-cols-10"} xl:divide-x`}>
         <Stat label="Hours" v={totals.hours} />
         <Stat label="Attempts" v={totals.attempts} />
         <Stat label="Solved alone" v={totals.solved} color="#6aa56f" />
@@ -56,13 +59,22 @@ export default function StatsPage() {
         <Stat label="Mastered" v={totals.retired} color="#6aa56f" />
         <Stat label="Avg. felt" v={totals.avgFelt} sub="/ 5" />
         <Stat label="NeetCode" v={trackProgress("neetcode250").solved} sub="/ 250" />
-        <Stat label="CSES" v={cses.solved} sub={`/ ${cses.total}`} />
-        <Stat label="CF window" v={cfWindow()} sub={cfRating ? `rating ${cfRating}` : "not linked"} />
+        <Stat label="Pattern right" v={pat.total ? `${Math.round((100 * pat.right) / pat.total)}%` : "–"} />
+        {!only && <Stat label="CSES" v={cses.solved} sub={`/ ${cses.total}`} />}
+        {!only && <Stat label="CF window" v={cfWindow()} sub={cfRating ? `rating ${cfRating}` : "not linked"} />}
       </div>
       <section className="card px-6 pb-5 pt-4">
         <div className="eyebrow mb-3">Concepts</div>
         <ConceptKeyboard keys={conceptKeys()} size="sm" />
       </section>
+      {pat.mixups.length > 0 && (
+        <section className="card px-6 pb-5 pt-4">
+          <div className="eyebrow mb-3">Patterns you mix up</div>
+          <div className="grid gap-x-8 gap-y-1.5 text-sm md:grid-cols-2">
+            {pat.mixups.map((m) => <div key={m.guess + m.actual} className="flex gap-2"><span className="flex-1 text-mute">Guessed <b className="text-ink">{cname(m.guess)}</b>, was <b className="text-ink">{cname(m.actual)}</b></span><span className="num text-mute">{m.n}×</span></div>)}
+          </div>
+        </section>
+      )}
       <StatsCharts series={minutesSeries(90)} byRating={byRating} phases={phases} slowed={slowed} mastery={mastery} />
     </div>
   );

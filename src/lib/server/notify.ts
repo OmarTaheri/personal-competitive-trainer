@@ -4,6 +4,7 @@ import { getDb, schema } from "@/db";
 import { hourInTz } from "@/lib/time";
 import { getSettings, today, updateSettings } from "./settings";
 import { dueReviewCount } from "./training";
+import { cardsLeft } from "./cards";
 
 export function vapidKeys() {
   const s = getSettings();
@@ -65,7 +66,7 @@ export async function tickNotifications() {
   const db = getDb();
   const now = Date.now();
   // Only contests you said you'll join.
-  const soon = db.select().from(schema.contests).where(and(eq(schema.contests.joined, true), gte(schema.contests.startUtc, now), lte(schema.contests.startUtc, now + 61 * 60e3))).all();
+  const soon = getSettings().neetcodeOnly ? [] : db.select().from(schema.contests).where(and(eq(schema.contests.joined, true), gte(schema.contests.startUtc, now), lte(schema.contests.startUtc, now + 61 * 60e3))).all();
   for (const c of soon) {
     const mins = Math.round((c.startUtc - now) / 60e3);
     if (mins <= 60 && mins > 10 && !c.reminded60) {
@@ -80,9 +81,10 @@ export async function tickNotifications() {
   if (hourInTz(now, s.timezone) >= s.digestHour) {
     const d = today(s);
     const n = Math.min(dueReviewCount(d), s.resolveCap);
-    if (n > 0 && once(`digest:${d}`)) {
+    const cards = cardsLeft(d);
+    if (n + cards > 0 && once(`digest:${d}`)) {
       // Count only — names stay hidden so re-solves remain blind.
-      await notifyAll("🔁 Re-solves today", `${n} re-solve${n > 1 ? "s" : ""} waiting in today's training.`, "/train");
+      await notifyAll("🔁 Reviews today", [cards && `${cards} recall card${cards > 1 ? "s" : ""}`, n && `${n} re-solve${n > 1 ? "s" : ""}`].filter(Boolean).join(" and ") + " waiting.", cards ? "/cards" : "/train");
     }
     // Sundays: the weekly review is ready.
     const weekday = new Date(now).toLocaleDateString("en-US", { weekday: "short", timeZone: s.timezone });

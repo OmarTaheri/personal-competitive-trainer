@@ -27,6 +27,12 @@ export const settings = sqliteTable("settings", {
   atcoderTable: text("atcoder_table"), // JSON [[atcoderDiff, cfRating], ...]
   codechefTable: text("codechef_table"),
   digestHour: integer("digest_hour").notNull().default(9),
+  /** Focus switch: hides Codeforces, CSES and contests everywhere. */
+  neetcodeOnly: integer("neetcode_only", { mode: "boolean" }).notNull().default(true),
+  leetcodePremium: integer("leetcode_premium", { mode: "boolean" }).notNull().default(false),
+  mixEvery: integer("mix_every").notNull().default(4), // every Nth NeetCode slot is an old problem from a finished topic (0 = off)
+  cardCap: integer("card_cap").notNull().default(10), // recall cards per day
+  upsolveEnabled: integer("upsolve_enabled", { mode: "boolean" }).notNull().default(false),
 });
 
 export const accounts = sqliteTable(
@@ -112,7 +118,7 @@ export const attempts = sqliteTable(
     problemId: integer("problem_id").notNull(),
     trackId: text("track_id"),
     isResolve: integer("is_resolve", { mode: "boolean" }).notNull().default(false),
-    source: text("source").notNull().default("plan"), // plan | manual | upsolve
+    source: text("source").notNull().default("plan"), // plan | manual | upsolve | mix
     status: text("status").notNull().default("active"), // active | feedback | done
     phase: text("phase").notNull().default("think"), // think | stuck | code | paused
     resumePhase: text("resume_phase"),
@@ -128,6 +134,10 @@ export const attempts = sqliteTable(
     slowedBy: text("slowed_by", { mode: "json" }).$type<string[]>().notNull().default([]),
     keyIdea: text("key_idea"),
     notes: text("notes"),
+    complexity: text("complexity"),
+    code: text("code"),
+    patternGuess: text("pattern_guess"), // concept id, or "unsure"
+    patternRight: integer("pattern_right", { mode: "boolean" }),
     timeRatio: real("time_ratio"),
     expectedMin: integer("expected_min"),
   },
@@ -150,8 +160,23 @@ export const reviews = sqliteTable("reviews", {
   lastTimeSec: integer("last_time_sec"),
   lastAttemptId: integer("last_attempt_id"),
   reps: integer("reps").notNull().default(0),
+  mode: text("mode").notNull().default("solve"), // solve = full blind re-solve | card = quick recall
   updatedAt: integer("updated_at"),
 });
+
+/** One row per recall card you answered. */
+export const recalls = sqliteTable(
+  "recalls",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    problemId: integer("problem_id").notNull(),
+    at: integer("at").notNull(),
+    grade: text("grade").notNull(), // forgot | partly | good
+    keyIdea: text("key_idea"),
+    sec: integer("sec").notNull().default(0),
+  },
+  (t) => [index("recalls_problem").on(t.problemId), index("recalls_at").on(t.at)],
+);
 
 export const contests = sqliteTable(
   "contests",
@@ -182,7 +207,7 @@ export const upsolves = sqliteTable("upsolves", {
 export type PlanItem = {
   problemId: number;
   trackId: string; // neetcode250 | codeforces | cses | upsolve | review
-  kind: "new" | "review" | "upsolve";
+  kind: "new" | "review" | "upsolve" | "mix";
   expectedMin: number;
   done?: boolean;
   skipped?: boolean;

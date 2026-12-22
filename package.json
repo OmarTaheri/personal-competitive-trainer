@@ -14,7 +14,7 @@
     "better-sqlite3": "^13.0.3",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",
-    "next": "^15.5.28",
+    "next": "^15.5.31",
     "node-cron": "^4.6.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -36,5 +36,10 @@
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^5.0.5"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "$postcss"
+    }
   }
 }

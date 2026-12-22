@@ -16,7 +16,7 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
   const page = Math.max(1, Number(sp.page) || 1);
   const A = schema.attempts, P = schema.problems;
   const where: SQL[] = [eq(A.status, "done")];
-  if (sp.q) where.push(or(like(P.title, `%${sp.q}%`), like(A.keyIdea, `%${sp.q}%`), like(A.notes, `%${sp.q}%`))!);
+  if (sp.q) where.push(or(like(P.title, `%${sp.q}%`), like(A.keyIdea, `%${sp.q}%`), like(A.notes, `%${sp.q}%`), like(A.code, `%${sp.q}%`))!);
   if (sp.result) where.push(eq(A.result, sp.result));
   const cond = and(...where);
   const total = db.select({ n: sql<number>`count(*)` }).from(A).innerJoin(P, eq(P.id, A.problemId)).where(cond).get()!.n;
@@ -63,6 +63,9 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
                   <div><span className="text-mute">Key idea: </span><b>{a.keyIdea}</b></div>
                   <div className="text-sm text-mute">💭 {fmtDuration(a.thinkSec)} · 😵 {fmtDuration(a.stuckSec)} · ⌨ {fmtDuration(a.codeSec)} · expected {a.expectedMin} min · help: {a.helpUsed}</div>
                   {a.slowedBy.length > 0 && <div className="flex flex-wrap gap-1">{a.slowedBy.map((s) => <span key={s} className="chip !text-xs text-accent">{slowLabel[s] ?? s}</span>)}</div>}
+                  {a.complexity && <div><span className="text-mute">Complexity: </span>{a.complexity}</div>}
+                  {a.patternGuess && <div className="text-sm text-mute">Pattern guess: <span className={a.patternRight ? "text-green" : "text-amber"}>{a.patternRight ? "right" : a.patternGuess === "unsure" ? "not sure" : "wrong"}</span></div>}
+                  {a.code && <pre className="max-h-80 overflow-auto rounded-md bg-bg p-3 font-mono text-xs scroll-thin">{a.code}</pre>}
                   {a.notes && <div className="whitespace-pre-wrap rounded-xl bg-panel2 p-3 text-sm">{a.notes}</div>}
                 </div>
                 <div className="flex flex-wrap gap-3">
